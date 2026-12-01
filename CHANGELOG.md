@@ -8,6 +8,12 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [1.4.8] - 2026-12-01
+
+### Security
+
+- Updated React Router to 8.5.3 to resolve six advisories. One affects this app: a specially crafted URL path could make route matching use excessive CPU in the browser tab that opens it. The other five affect only React Router's data-router, Framework and React Server Components modes (prototype pollution in its data deserializer, denial of service in server-side route discovery, cross-site scripting in server-rendered redirects, cross-site request forgery in server-side origin checks, and an open redirect in `redirect()`). The web app uses only client-side declarative routing, so those code paths do not run in a deployment. No configuration or operator action is needed.
+
 ## [1.4.7] - 2026-11-28
 
 ### Added
@@ -159,7 +165,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v1.4.7...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v1.4.8...HEAD
+[1.4.8]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.4.8
 [1.4.7]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.4.7
 [1.4.6]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.4.6
 [1.4.5]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.4.5

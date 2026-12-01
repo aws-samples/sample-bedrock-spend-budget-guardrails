@@ -10,7 +10,7 @@ with scripts/gen-third-party-licenses.mjs after dependency changes.
 
 ## License summary
 
-- MIT: 216
+- MIT: 217
 - Apache-2.0: 111
 - BSD-3-Clause: 16
 - ISC: 10
@@ -21,7 +21,7 @@ with scripts/gen-third-party-licenses.mjs after dependency changes.
 - (MIT OR GPL-3.0-or-later): 1
 - 0BSD: 1
 
-Total third-party packages: 371
+Total third-party packages: 372
 
 ## Packages
 
@@ -498,6 +498,10 @@ Total third-party packages: 371
 ### @oxc-project/types 0.155.0
 - License: MIT
 - Source: https://github.com/oxc-project/oxc
+
+### @remix-run/route-pattern 0.22.1
+- License: MIT
+- Source: https://github.com/remix-run/remix
 
 ### @rolldown/binding-linux-x64-gnu 1.2.15
 - License: MIT
@@ -1263,7 +1267,7 @@ Total third-party packages: 371
 - License: MIT
 - Source: https://github.com/facebook/react
 
-### react-router 8.3.0
+### react-router 8.5.3
 - License: MIT
 - Source: https://github.com/remix-run/react-router
 

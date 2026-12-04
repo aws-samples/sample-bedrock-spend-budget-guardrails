@@ -8,6 +8,13 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [1.4.9] - 2026-12-04
+
+### Security
+
+- Updated `ws` to 8.23.1 to resolve a memory-exhaustion advisory in its automatic replies to WebSocket pings. Only the web app's test environment uses it; it is not part of a deployment.
+- Updated `fast-xml-parser` to 5.12.1 to resolve a CPU-exhaustion advisory in its XML validator. It is a dependency of the AWS Amplify storage module, which the web app does not use. No configuration or operator action is needed for either update.
+
 ## [1.4.8] - 2026-12-01
 
 ### Security
@@ -165,7 +172,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v1.4.8...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v1.4.9...HEAD
+[1.4.9]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.4.9
 [1.4.8]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.4.8
 [1.4.7]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.4.7
 [1.4.6]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.4.6

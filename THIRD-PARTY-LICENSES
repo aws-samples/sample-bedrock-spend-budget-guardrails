@@ -76,7 +76,7 @@ Total third-party packages: 372
 - License: Apache-2.0
 - Source: https://github.com/aws-amplify/amplify-js
 
-### @aws-cdk/asset-awscli-v1 2.2.297
+### @aws-cdk/asset-awscli-v1 2.2.298
 - License: Apache-2.0
 - Source: https://github.com/cdklabs/awscdk-asset-awscli
 
@@ -759,7 +759,7 @@ Total third-party packages: 372
 - License: Apache-2.0
 - Source: https://github.com/aws/aws-cdk-cli
 
-### aws-cdk-lib 2.278.0
+### aws-cdk-lib 2.279.0
 - License: Apache-2.0
 - Source: https://github.com/aws/aws-cdk
 
@@ -783,7 +783,7 @@ Total third-party packages: 372
 - License: MIT
 - Source: https://github.com/bowser-js/bowser
 
-### brace-expansion 5.0.13
+### brace-expansion 5.1.4
 - License: MIT
 - Source: https://github.com/juliangruber/brace-expansion
 
@@ -1159,7 +1159,7 @@ Total third-party packages: 372
 - License: MIT
 - Source: https://github.com/thejameskyle/min-indent
 
-### minimatch 11.0.9
+### minimatch 11.0.12
 - License: BlueOak-1.0.0
 - Source: ssh://git@github.com/isaacs/minimatch
 

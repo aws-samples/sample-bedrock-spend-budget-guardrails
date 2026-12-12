@@ -8,6 +8,12 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [1.4.10] - 2026-12-11
+
+### Security
+
+- Updated the AWS CDK library (`aws-cdk-lib`) to 2.279.0, which bundles `minimatch` 11.0.12, to resolve a low-severity advisory in `minimatch`'s shared pattern cache: a crafted options object could change whether later, unrelated matches of the same pattern ignore letter case. The CDK uses `minimatch` only while it synthesizes and packages a deployment; it is not part of the deployed application. No configuration or operator action is needed.
+
 ## [1.4.9] - 2026-12-04
 
 ### Security
@@ -172,7 +178,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v1.4.9...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v1.4.10...HEAD
+[1.4.10]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.4.10
 [1.4.9]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.4.9
 [1.4.8]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.4.8
 [1.4.7]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.4.7

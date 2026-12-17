@@ -144,7 +144,7 @@ describe('meter replay protection', () => {
   it('reports any other failure instead of treating it as a replay', async () => {
     transact = async () => { throw cancelled('None', 'ValidationError'); };
     const error = vi.spyOn(logger, 'error');
-    await invoke(astraLog('req-1', 'us.openai.gpt-6-astra'));
+    await expect(invoke(astraLog('req-1', 'us.openai.gpt-6-astra'))).rejects.toThrow();
     expect(error).toHaveBeenCalledWith('remote bedrock-invocation processInvocation failed', expect.anything());
   });
 

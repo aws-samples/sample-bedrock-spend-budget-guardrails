@@ -140,6 +140,19 @@ export const canonicalizeCurPrincipal = (raw: string): string => {
 };
 
 /**
+ * Account and role name of an STS assumed-role ARN
+ * (`arn:aws:sts::ACCT:assumed-role/<Role>/<Session>`), or undefined for any
+ * other shape. The session ARN carries the role NAME only — not its IAM path
+ * — so callers that need the canonical role ARN must resolve it from IAM.
+ */
+export const assumedRoleOf = (
+  raw: string,
+): { accountId: string; roleName: string } | undefined => {
+  const m = raw.match(ASSUMED_ROLE_RE);
+  return m ? { accountId: m[1], roleName: m[2] } : undefined;
+};
+
+/**
  * Geography prefixes of system-defined cross-Region inference profiles
  * (`us.`, `eu.`, `apac.`, `jp.`, `au.`, `ca.`, `in.`, `us-gov.`, `global.`).
  * An unknown prefix would leave the model id unstripped, so its pricing lookup

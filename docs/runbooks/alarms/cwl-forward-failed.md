@@ -133,7 +133,7 @@ aws sqs start-message-move-task \
   --region us-east-1
 ```
 
-The meter is idempotent on `requestId` (`processedRequestIds` guard), so a redrive that partially overlaps already-metered events is safe.
+The meter is idempotent on `requestId` (`MeterDedup` markers), so a redrive that partially overlaps already-metered events is safe.
 
 Acceptance: `CwlForwardFailed` returns to 0, `CwlForwarded` tracks the invocation rate again, the DLQ drains to empty, and the alarm transitions to OK within one evaluation period.
 

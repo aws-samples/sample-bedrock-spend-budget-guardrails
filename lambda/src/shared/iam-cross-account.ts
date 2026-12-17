@@ -30,20 +30,25 @@ const CACHE_REFRESH_BUFFER_MS = 5 * 60 * 1000;
 /**
  * Returns an `IAMClient` scoped to the given account. For the home
  * account this is the Lambda's own role. For any other account it
- * assumes `arn:aws:iam::<accountId>:role/bbg-enforcement` and caches
- * the resulting client until ~5 minutes before credential expiry.
+ * assumes `arn:aws:iam::<accountId>:role/<roleName>` (`bbg-enforcement`
+ * unless another member role is named) and caches the resulting client
+ * until ~5 minutes before credential expiry.
  */
-export const iamForAccount = async (accountId: string): Promise<IAMClient> => {
+export const iamForAccount = async (
+  accountId: string,
+  roleName = 'bbg-enforcement',
+): Promise<IAMClient> => {
   const homeAccount = process.env.AWS_ACCOUNT_ID;
   if (homeAccount && accountId === homeAccount) return homeIam;
   if (!accountId) return homeIam;
 
-  const cached = crossAccountClients.get(accountId);
+  const cacheKey = `${roleName}@${accountId}`;
+  const cached = crossAccountClients.get(cacheKey);
   if (cached && cached.expiresAt - Date.now() > CACHE_REFRESH_BUFFER_MS) {
     return cached.client;
   }
 
-  const roleArn = `arn:aws:iam::${accountId}:role/bbg-enforcement`;
+  const roleArn = `arn:aws:iam::${accountId}:role/${roleName}`;
   const r = await sts.send(
     new AssumeRoleCommand({
       RoleArn: roleArn,
@@ -67,7 +72,7 @@ export const iamForAccount = async (accountId: string): Promise<IAMClient> => {
     },
   });
   const expiresAt = new Date(r.Credentials.Expiration).getTime();
-  crossAccountClients.set(accountId, { client, expiresAt });
+  crossAccountClients.set(cacheKey, { client, expiresAt });
   return client;
 };
 

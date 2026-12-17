@@ -355,16 +355,27 @@ export class AppStage extends cdk.Stage {
           resources: memberEnforcementRoleArns,
         }),
       );
-      // Same for the home meter Lambda (reserved for future use).
-      homeMetering.meter.addToRolePolicy(
-        new iam.PolicyStatement({
-          actions: ['sts:AssumeRole'],
-          resources: [
-            ...memberAccountIds.map((id) => `arn:aws:iam::${id}:role/bbg-meter-reader`),
-            ...(orgManaged ? ['arn:aws:iam::*:role/bbg-meter-reader'] : []),
-          ],
-        }),
-      );
+      // Same for the home meter Lambda (reads member role paths). The meter
+      // takes the account from a log record's identity, which a member
+      // account writes, so the org-wide grant is held to the Org when its
+      // ID is known.
+      if (memberAccountIds.length > 0) {
+        homeMetering.meter.addToRolePolicy(
+          new iam.PolicyStatement({
+            actions: ['sts:AssumeRole'],
+            resources: memberAccountIds.map((id) => `arn:aws:iam::${id}:role/bbg-meter-reader`),
+          }),
+        );
+      }
+      if (orgManaged) {
+        homeMetering.meter.addToRolePolicy(
+          new iam.PolicyStatement({
+            actions: ['sts:AssumeRole'],
+            resources: ['arn:aws:iam::*:role/bbg-meter-reader'],
+            ...(orgInfo ? { conditions: { StringEquals: { 'aws:ResourceOrgID': orgInfo } } } : {}),
+          }),
+        );
+      }
     }
 
     // 7. CUR 2.0 reconciler (second source of truth).

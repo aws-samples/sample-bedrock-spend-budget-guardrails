@@ -5,7 +5,7 @@ import {
   DetachUserPolicyCommand,
   ListPolicyVersionsCommand,
 } from '@aws-sdk/client-iam';
-import { QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { GetCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { ddb } from '../shared/ddb.js';
 import {
   accountFromPolicyArn,
@@ -62,6 +62,13 @@ const retryIam = async <T>(label: string, fn: () => Promise<T>): Promise<T> => {
 const isNoSuchEntity = (err: unknown): boolean =>
   (err as { name?: string }).name === 'NoSuchEntityException';
 
+const isDeleteConflict = (err: unknown): boolean =>
+  (err as { name?: string }).name === 'DeleteConflictException';
+
+// How many list → detach → delete passes detachAndDelete makes. A pass is
+// repeated only when DeletePolicy reports the policy is still attached.
+const DETACH_AND_DELETE_ROUNDS = 3;
+
 const emitDetachFailure = (principal: string, err: Error): void => {
   logger.warn('detach failed after retries', { principal, err: err.message });
   // Dual-emit: one with the principal dimension for drill-down, plus a
@@ -100,7 +107,7 @@ const emitDeleteFailure = (policyArn: string, err: Error): void => {
 // (allDetached stays true) → the policy is deleted → this returns `true` and
 // the caller safely clears the (dangling) stamp. No failed detach on a
 // non-attached policy.
-const detachAndDelete = async (policyArn: string): Promise<boolean> => {
+const detachAndDelete = async (policyArn: string, round = 1): Promise<boolean> => {
   // target the policy's home account. For customer-managed deny
   // policies the account is encoded in the ARN.
   const policyAccount = accountFromPolicyArn(policyArn);
@@ -161,10 +168,39 @@ const detachAndDelete = async (policyArn: string): Promise<boolean> => {
   } catch (err) {
     // Deleted in the meantime (a concurrent admin release): the deny is gone.
     if (isNoSuchEntity(err)) return true;
+    // Attached again after the entity list above (an enforcement attach retry
+    // landing as the period closes): list and detach again, then delete.
+    if (isDeleteConflict(err) && round < DETACH_AND_DELETE_ROUNDS) {
+      return detachAndDelete(policyArn, round + 1);
+    }
     emitDeleteFailure(policyArn, err as Error);
     return false;
   }
   return true;
+};
+
+// The byPeriod GSI is eventually consistent (a GSI Query cannot be strongly
+// consistent), so a stamp written just before the boundary may not have
+// reached the index when the scheduled rollover queries it. For a row the
+// index shows unstamped, read the base-table row strongly consistently and
+// take its stamp, so a deny attached moments before the boundary is still
+// released instead of staying in force in the new period with no alarm.
+// A row the index does not list at all yet (created moments before the
+// boundary) is caught by the second scheduled pass a few minutes later.
+// shortcut: one GetItem per unstamped row; switch to BatchGetItem (also
+// ConsistentRead) if periods grow past ~20k rows and the 5-minute timeout
+// gets close.
+const withCurrentStamp = async (item: SpendRow): Promise<SpendRow> => {
+  if (item.enforcementPolicyArn) return item;
+  const current = await ddb.send(
+    new GetCommand({
+      TableName: RUNNING_SPEND_TABLE,
+      Key: { principal: item.principal, sk: item.sk },
+      ConsistentRead: true,
+    }),
+  );
+  const arn = (current?.Item as SpendRow | undefined)?.enforcementPolicyArn;
+  return arn ? { ...item, enforcementPolicyArn: arn } : item;
 };
 
 export const handler = async (
@@ -191,7 +227,8 @@ export const handler = async (
       }),
     );
 
-    for (const item of (r.Items ?? []) as SpendRow[]) {
+    for (const indexed of (r.Items ?? []) as SpendRow[]) {
+      const item = await withCurrentStamp(indexed);
       // N1: only clear the enforcement stamp when the deny was VERIFIABLY
       // removed. `removed` stays false on any detach/delete failure OR an
       // unexpected error (e.g. ListEntitiesForPolicy), so the row keeps its

@@ -8,6 +8,27 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-17
+
+### Changed
+
+- The period rollover now runs a second pass 10 minutes after each boundary, one new EventBridge Scheduler schedule per window (`<stage>-bbg-period-rollover-<window>-recheck`). It releases a deny for a spend row that the `byPeriod` index had not yet listed when the first pass ran. Both passes are idempotent.
+- The meter now fails its invocation when a DynamoDB call fails or IAM throttles its role lookup, instead of logging the error and returning. Lambda retries the invocation, and after its retries the event goes to the metering dead-letter queue, so the spend is not lost. A replayed request is refused by its `MeterDedup` markers, now including one per request and target that depends on neither the principal key nor its budget window, so a replay keyed differently is not counted again. Expect Lambda `Errors` on the meter during throttling.
+- The meter's role now has `iam:GetRole` on roles in its own account, to read a role's IAM path. In a multi-account deployment, the member StackSet adds the same permission to each member's `bbg-meter-reader` role, and the home meter reads member role paths through that role.
+- `IdentityCache` rows now last 15 days instead of 1 hour.
+- New metrics: `MeterIdentityKeyFallback` counts spend keyed without the role path because the role could not be read, and `EnforcementPolicyDiscardFailed` counts deny policies enforcement could not delete.
+
+### Fixed
+
+- A deny is now attached on a stream retry after an invocation timed out between stamping the spend row and attaching the deny. Before, the retry found its own stamp, skipped the attach, and the principal stayed unblocked with no alarm.
+- Spend for a role with an IAM path, or for an IAM Identity Center permission-set role, now lands on the same key as its budget when the invocation log arrives before CloudTrail. Before, that spend was keyed under the role name without its path and missed the budget. If the role cannot be read (for example, a member account whose `bbg-meter-reader` role has not been updated yet), the spend is keyed without the path as before and counted in `MeterIdentityKeyFallback`.
+- When the invocation log arrives before CloudTrail, the per-user `sso-user` and `sourceIdentity` spend rows are now written once the identity arrives. Before, only the role row was written, so those budgets missed the request.
+- A parked invocation log is no longer lost when the identity-cache function's read of it fails, when the drain of it fails, or when CloudTrail lands between the meter's identity lookup and its park. The functions now read each other's rows with consistent reads and fail the invocation for a retry instead of dropping the spend. A parked row whose drain fails is kept for 15 days, so a redrive from the metering dead-letter queue still finds it.
+- An invocation log that reaches the meter up to 15 days after its CloudTrail event (a retry, or a redrive within the dead-letter queue's 14-day retention) is now metered. Before, the cached identity was gone after 1 hour and the spend was dropped.
+- The period rollover now releases a deny that enforcement attached just before the boundary. Before, a stale `byPeriod` index could show the row without its stamp, or not list it, and the deny stayed attached in the new period with no alarm.
+- The period rollover now removes a deny that enforcement's in-flight attach attached after the rollover listed the policy's users and roles. It lists and detaches again before it deletes the policy.
+- Enforcement no longer retries a throttled deny attach once the period has closed. When the period closes, or the stamp write fails, while a deny is being applied, enforcement now deletes the `bbg-deny-*` policy it created instead of leaving it unattached in IAM. A policy it did not create may be another spend row's deny, so it is left in place.
+
 ## [1.5.0] - 2026-12-17
 
 ### Security
@@ -194,7 +215,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.6.0
 [1.5.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.5.0
 [1.4.10]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.4.10
 [1.4.9]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.4.9

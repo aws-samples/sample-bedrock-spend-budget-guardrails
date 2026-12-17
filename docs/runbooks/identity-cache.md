@@ -108,9 +108,9 @@ aws lambda update-function-configuration \
 
 ## Idempotency / safety notes
 
-- **Safe to retry the entire Lambda invocation.** The `IdentityCache` write is a `PutCommand` (last-write-wins, but every retry of the same CloudTrail event has the same content so the row is stable). The TTL is reset to "1 hour from now" on each write, which extends the join window — that's fine.
+- **Safe to retry the entire Lambda invocation.** The `IdentityCache` write is a `PutCommand` (last-write-wins, but every retry of the same CloudTrail event has the same content so the row is stable). The TTL is reset to "15 days from now" on each write — that's fine. The row must outlive every redelivery of the invocation log (async retries, metering DLQ redrive): a log that misses it is parked in `PendingMeter` with no `bbg.identity-arrived` left to drain it.
 - **`AgentSessions` upsert uses `if_not_exists` on `firstSeen` and `endUser`** so retries don't clobber the original session-start timestamp. `lastSeen` advances on every retry, which is correct.
-- **`bbg.identity-arrived` emission is at-most-once-per-invocation, but at-least-once across retries.** The meter's drain path is idempotent (reads + deletes a `PendingMeter` row, with the `processedRequestIds` guard catching any double-billing), so duplicate events are safe.
+- **`bbg.identity-arrived` emission is at-most-once-per-invocation, but at-least-once across retries.** The meter's drain path is idempotent (reads + deletes a `PendingMeter` row, with the `MeterDedup` markers catching any double-billing), so duplicate events are safe.
 - **Don't manually edit `IdentityCache` rows.** The meter joins by `requestId`, and rewriting the `principal` mid-flight would mis-attribute the spend. If you absolutely need to override an attribution, use the SPA's admin tools (which write a corrective adjustment, not an in-place edit).
 - **`AgentSessions` rows have a 7-day TTL** — keep that in mind if you're investigating an old multi-agent attribution issue.
 

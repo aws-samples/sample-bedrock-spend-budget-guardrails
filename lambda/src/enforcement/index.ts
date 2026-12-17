@@ -2,6 +2,7 @@ import {
   AttachRolePolicyCommand,
   AttachUserPolicyCommand,
   CreatePolicyCommand,
+  DeletePolicyCommand,
   GetPolicyCommand,
 } from '@aws-sdk/client-iam';
 import { BatchGetCommand, GetCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
@@ -106,7 +107,7 @@ const ensurePolicy = async (
   accountId: string,
   policyName: string,
   document: object,
-): Promise<string> => {
+): Promise<{ arn: string; created: boolean }> => {
   const expectedArn = `arn:aws:iam::${accountId}:policy/${policyName}`;
   const client = await iamForAccount(accountId);
   try {
@@ -117,13 +118,70 @@ const ensurePolicy = async (
         Description: 'BBG generated deny policy — auto-attached when a Bedrock budget is breached.',
       }),
     );
-    return expectedArn;
+    return { arn: expectedArn, created: true };
   } catch (err) {
     if ((err as { name?: string }).name === 'EntityAlreadyExistsException') {
       const r = await client.send(new GetPolicyCommand({ PolicyArn: expectedArn }));
-      return r.Policy?.Arn ?? expectedArn;
+      return { arn: r.Policy?.Arn ?? expectedArn, created: false };
     }
     throw err;
+  }
+};
+
+const POLICY_GONE_CONFIRM_DELAYS_MS = [1000, 2000];
+
+/**
+ * Delete a deny policy this invocation created but leaves unstamped. The
+ * rollover finds policies only through spend-row stamps, so an unstamped one
+ * would stay in IAM for good. Callers pass only a policy this invocation
+ * created: one that already existed may be another spend row's stamped deny
+ * (every row a wildcard budget covers shares one policy name). IAM refuses
+ * to delete an attached policy. IAM can also report a policy created a
+ * moment ago as missing, so a NoSuchEntity is believed only once GetPolicy
+ * still reports it after each wait in `POLICY_GONE_CONFIRM_DELAYS_MS` (the
+ * same 1 s + 2 s the rollover's `listPolicyEntitiesIfExists` uses). Returns
+ * true only when the policy is known to be gone.
+ * shortcut: an invocation that dies between CreatePolicy and the stamp still
+ * leaves its policy (the retry stops at the closed-period check before
+ * ensurePolicy). The confirm waits add up to 3 s per such record, so a
+ * batch of many boundary breaches under IAM lag can reach the 30 s timeout
+ * and hit that case. A rollover sweep of unstamped `bbg-deny-*-<period>`
+ * policies would close both if they show up.
+ */
+const discardPolicy = async (accountId: string, policyArn: string): Promise<boolean> => {
+  try {
+    const client = await iamForAccount(accountId);
+    const deletePolicy = () => client.send(new DeletePolicyCommand({ PolicyArn: policyArn }));
+    const isNoSuchEntity = (err: unknown) =>
+      (err as { name?: string }).name === 'NoSuchEntityException';
+    try {
+      await deletePolicy();
+      return true;
+    } catch (err) {
+      if (!isNoSuchEntity(err)) throw err;
+    }
+    for (const ms of POLICY_GONE_CONFIRM_DELAYS_MS) {
+      await sleep(ms);
+      try {
+        await client.send(new GetPolicyCommand({ PolicyArn: policyArn }));
+      } catch (err) {
+        if (isNoSuchEntity(err)) continue;
+        throw err;
+      }
+      // It exists after all: the first NoSuchEntity was IAM lag.
+      await deletePolicy().catch((err: unknown) => {
+        if (!isNoSuchEntity(err)) throw err;
+      });
+      return true;
+    }
+    return true;
+  } catch (err) {
+    logger.warn('Failed to delete unstamped deny policy', {
+      policyArn,
+      err: (err as Error).message,
+    });
+    metrics.addMetric('EnforcementPolicyDiscardFailed', MetricUnit.Count, 1);
+    return false;
   }
 };
 
@@ -161,9 +219,9 @@ const emailFromLensPrincipal = (principal: string): string =>
 const valueFromLensPrincipal = (principal: string): string =>
   principal.replace(/^principal#sourceIdentity#/, '');
 
-/** Retry parameters for the IAM attach call. The DynamoDB stream record won't
- * be redelivered (the event source mapping is configured for at-most-once
- * delivery to keep enforcement idempotent), so any retry must happen
+/** Retry parameters for the IAM attach call. The handler catches a failed
+ * record and moves on, so the stream redelivers a record only when the whole
+ * invocation fails (a timeout); a throttled attach must be retried
  * in-process. Three attempts at 100ms / 400ms / 1600ms (with ±50% jitter)
  * gives us ~2s of cover against transient IAM throttles without holding up
  * the stream consumer for too long. */
@@ -178,17 +236,22 @@ const jitter = (baseMs: number): number => {
   return Math.round(baseMs * factor);
 };
 
+/** Returns false, without attaching, once `period` has closed: a retry
+ * that sleeps past the boundary must not attach a deny for the period the
+ * rollover is releasing. */
 const attachPolicyWithRetry = async (
   accountId: string,
   principal: string,
   policyArn: string,
   spendArn: string,
-): Promise<void> => {
+  period: string,
+): Promise<boolean> => {
   let lastErr: unknown;
   for (let attempt = 0; attempt < ATTACH_RETRY_BASE_DELAYS_MS.length; attempt++) {
+    if (isClosedPeriod(period)) return false;
     try {
       await attachPolicyOnce(accountId, principal, policyArn);
-      return;
+      return true;
     } catch (err) {
       lastErr = err;
       const delay = jitter(ATTACH_RETRY_BASE_DELAYS_MS[attempt]);
@@ -273,6 +336,37 @@ const unstampEnforcementOnSpend = async (row: SpendRow, policyArn: string): Prom
     .catch((err) => {
       if ((err as { name?: string }).name !== 'ConditionalCheckFailedException') throw err;
     });
+};
+
+/** The row's enforcement stamp as stored now (strongly consistent read). */
+const currentStamp = async (row: SpendRow): Promise<string | undefined> => {
+  const r = await ddb.send(
+    new GetCommand({
+      TableName: RUNNING_SPEND_TABLE,
+      Key: { principal: row.principal, sk: row.sk },
+      ConsistentRead: true,
+      ProjectionExpression: 'enforcementPolicyArn',
+    }),
+  );
+  return r.Item?.enforcementPolicyArn as string | undefined;
+};
+
+/**
+ * Undo a stamp this invocation wrote for a period that has since closed:
+ * delete the policy first, and clear the stamp only once the policy is gone.
+ * A policy this invocation did not create may be another row's stamped deny,
+ * so it is not deleted. If it is kept, or the delete fails (IAM refuses to
+ * delete an attached policy), the stamp stays so the rollover can still find
+ * and release that deny.
+ */
+const withdrawEnforcement = async (
+  row: SpendRow,
+  accountId: string,
+  policy: { arn: string; created: boolean },
+): Promise<void> => {
+  if (policy.created && (await discardPolicy(accountId, policy.arn))) {
+    await unstampEnforcementOnSpend(row, policy.arn);
+  }
 };
 
 const skipClosedPeriod = (row: SpendRow, target: string, policyArn?: string): void => {
@@ -498,14 +592,15 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
     });
     const policyName = denyPolicyName(row.principal, budget.target, row.period);
 
-    let policyArn: string;
+    let policy: { arn: string; created: boolean };
     try {
-      policyArn = await ensurePolicy(principalAccount, policyName, policyDoc);
+      policy = await ensurePolicy(principalAccount, policyName, policyDoc);
     } catch (err) {
       logger.error('Failed to create/get deny policy', { policyName, err: (err as Error).message });
       metrics.addMetric('EnforcementErrors', MetricUnit.Count, 1);
       throw err;
     }
+    const policyArn = policy.arn;
 
     // BBG-RATELIMITS — record what triggered the deny so the SPA / notify
     // Lambda render the right cause. USD breach is the default reason
@@ -518,25 +613,54 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
       : undefined;
     // Check again: the period can close while the policy is created, and the
     // rollover for it may already have queried, so a stamp written now would
-    // never be released. The policy just ensured stays unattached.
+    // never be released. A policy this invocation created is deleted instead.
     if (isClosedPeriod(row.period)) {
+      if (policy.created) await discardPolicy(principalAccount, policyArn);
       skipClosedPeriod(row, budget.target, policyArn);
       return;
     }
-    const stamped = await stampEnforcementOnSpend(row, policyArn, reason, metricSnapshot);
+    // `stamped` is true only when THIS invocation wrote the stamp. When the
+    // stamp write was refused (the row is already stamped) or failed, read
+    // the row: a stamp of this same policy can be one an earlier invocation
+    // for this record wrote before it died (the stream retries a timed-out
+    // batch with the original, unstamped images), so attach again, since
+    // attaching an attached policy is a no-op. A stamp of another policy is
+    // another budget's deny.
+    let stamped = false;
+    let stampErr: unknown;
+    try {
+      stamped = await stampEnforcementOnSpend(row, policyArn, reason, metricSnapshot);
+    } catch (err) {
+      stampErr = err;
+    }
     if (!stamped) {
-      // Another invocation already wrote a policy ARN; skip the attach to
-      // avoid duplicate work.
-      return;
+      let rowArn: string | undefined;
+      try {
+        rowArn = await currentStamp(row);
+      } catch (readErr) {
+        // Neither the write nor the read is known: keep the policy, since an
+        // earlier stamp may point at it, and throw. The handler logs the
+        // failure; the breach is evaluated again on the row's next update.
+        throw stampErr ?? readErr;
+      }
+      if (rowArn === undefined && stampErr !== undefined) {
+        // The write did not land and this row does not point at the policy:
+        // delete it if this invocation created it, so it does not stay in
+        // IAM unstamped (the rollover finds policies only through stamps),
+        // then throw as above.
+        if (policy.created) await discardPolicy(principalAccount, policyArn);
+        throw stampErr;
+      }
+      if (rowArn !== policyArn) return;
     }
     // And once more after the stamp landed, for a boundary that passed during
-    // the write: take our stamp back (only if it is still ours) and do not
-    // attach. Notify may already have mailed about the stamp.
-    // shortcut: a stamp that lands just BEFORE the boundary can still be
-    // missed by the rollover's byPeriod query (GSI lag); closing that needs a
-    // delayed second rollover pass.
+    // the write: take our stamp back and delete the policy, and do not
+    // attach. Notify may already have mailed about the stamp. A stamp an
+    // earlier invocation wrote may already have its deny attached, so it is
+    // left for the rollover, whose second pass a few minutes after the
+    // boundary also catches a stamp its first query missed.
     if (isClosedPeriod(row.period)) {
-      await unstampEnforcementOnSpend(row, policyArn);
+      if (stamped) await withdrawEnforcement(row, principalAccount, policy);
       skipClosedPeriod(row, budget.target, policyArn);
       return;
     }
@@ -544,7 +668,19 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
     const spendArn = `${row.principal}|${row.sk}`;
     try {
       // Attach to the issuer role for lens rows (else the row principal).
-      await attachPolicyWithRetry(principalAccount, attachPrincipal, policyArn, spendArn);
+      const attached = await attachPolicyWithRetry(
+        principalAccount,
+        attachPrincipal,
+        policyArn,
+        spendArn,
+        row.period,
+      );
+      if (!attached) {
+        // The period closed between attach attempts: as above.
+        if (stamped) await withdrawEnforcement(row, principalAccount, policy);
+        skipClosedPeriod(row, budget.target, policyArn);
+        return;
+      }
       metrics.addMetric('EnforcementApplied', MetricUnit.Count, 1);
       if (rateBreach) {
         // BBG-RATELIMITS — separate metric so dashboards can chart

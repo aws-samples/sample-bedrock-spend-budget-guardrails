@@ -175,10 +175,12 @@ describe('period-rollover detach failure path', () => {
     const result = await handler({ period: '2026-04' });
     expect(result).toEqual({ rolledOver: 1 });
 
-    // Detach succeeded once (no retries).
-    expect(iamMock.commandCalls(DetachUserPolicyCommand)).toHaveLength(1);
-    // DeletePolicy was tried 3x (initial + 2 retries).
-    expect(iamMock.commandCalls(DeletePolicyCommand)).toHaveLength(3);
+    // Each DeleteConflict sends the rollover back to list and detach again:
+    // three passes, each detaching once (no retries) and trying DeletePolicy
+    // 3x (initial + 2 retries).
+    expect(iamMock.commandCalls(ListEntitiesForPolicyCommand)).toHaveLength(3);
+    expect(iamMock.commandCalls(DetachUserPolicyCommand)).toHaveLength(3);
+    expect(iamMock.commandCalls(DeletePolicyCommand)).toHaveLength(9);
 
     const deleteMetrics = addMetricCalls.filter(
       ([name]) => name === 'PeriodRolloverDeleteFailure',

@@ -74,4 +74,4 @@ Each component above pulled its unit price from one of these AWS Pricing API que
 - Set `bbg:disableConfigStack: true` in the SSM operator config — saves the AWS Config line if you already run Config via Control Tower or Security Hub.
 - Comment out `AppCanary` in `infra/lib/observability-stack.ts` to skip the Synthetics canary.
 - WAFv2 is already prod-only by default; dev never gets it.
-- DynamoDB PITR can be disabled on `IdentityCache`, `PendingMeter`, and `AgentSessions` (they have TTLs) for a few cents savings.
+- DynamoDB PITR can be disabled on `IdentityCache`, `PendingMeter`, and `AgentSessions` (they have TTLs) for a small saving. `IdentityCache` keeps one row per Bedrock request for 15 days (so a late or redriven invocation log still joins), so its storage and PITR cost scale with 15 days of request volume.

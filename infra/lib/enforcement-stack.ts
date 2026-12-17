@@ -224,6 +224,34 @@ export class EnforcementStack extends cdk.Stack {
       },
     });
 
+    // Second pass 10 minutes after each boundary, same window. The first pass
+    // reads the byPeriod index, which is eventually consistent, so a spend
+    // row stamped (or first written) moments before the boundary can be
+    // missing from it. Ten minutes later the period is still the previous
+    // one for every window, and a first pass that ran normally has finished
+    // (5-minute timeout). The rollover is idempotent, so this pass releases
+    // anything the first one could not see. Only a first pass that timed out
+    // and was retried by Lambda can still overlap it; that costs duplicate
+    // activity rows at most.
+    for (const [id, window, cron] of [
+      ['MonthlyRolloverRecheck', 'monthly', 'cron(10 0 1 * ? *)'],
+      ['WeeklyRolloverRecheck', 'weekly', 'cron(10 0 ? * MON *)'],
+      ['DailyRolloverRecheck', 'daily', 'cron(10 0 * * ? *)'],
+      ['FiveHourRolloverRecheck', '5h', 'cron(10 0/5 * * ? *)'],
+    ] as const) {
+      new scheduler.CfnSchedule(this, id, {
+        name: `${stagePrefix}-bbg-period-rollover-${window}-recheck`,
+        flexibleTimeWindow: { mode: 'OFF' },
+        scheduleExpression: cron,
+        scheduleExpressionTimezone: 'UTC',
+        target: {
+          arn: this.periodRollover.functionArn,
+          roleArn: schedulerRole.roleArn,
+          input: JSON.stringify({ window }),
+        },
+      });
+    }
+
     // Notify Lambda: same DynamoDB stream as enforcement, separate event
     // source mapping. Sends SES emails to the Cognito user mapped to a
     // breached principal at threshold crossings (50/80/100) and on

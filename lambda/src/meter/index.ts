@@ -8,8 +8,14 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import type { CloudWatchLogsEvent, Context, EventBridgeEvent } from 'aws-lambda';
-import { canonicalizeCurPrincipal, routingModeOf, stripCrisPrefix } from '../shared/arn.js';
-import { accountFromPrincipal } from '../shared/iam-cross-account.js';
+import { GetRoleCommand, IAMClient } from '@aws-sdk/client-iam';
+import {
+  assumedRoleOf,
+  canonicalizeCurPrincipal,
+  routingModeOf,
+  stripCrisPrefix,
+} from '../shared/arn.js';
+import { accountFromPrincipal, iamForAccount } from '../shared/iam-cross-account.js';
 import { ddb, oneHourFromNowEpoch } from '../shared/ddb.js';
 import {
   DEFAULTS_PRINCIPAL,
@@ -46,6 +52,8 @@ const METER_DEDUP_TABLE = process.env.METER_DEDUP_TABLE!;
  * (up to 6 hours) and a redrive from the 14-day DLQ.
  */
 const DEDUP_TTL_SECONDS = 35 * 24 * 60 * 60;
+/** TTL a pending row gets when its drain fails: past the metering DLQ's 14-day retention. */
+const PENDING_REDRIVE_TTL_SECONDS = 15 * 24 * 60 * 60;
 /** Attempts for a transaction that lost a race with another writer on the row. */
 const TRANSACTION_ATTEMPTS = 4;
 /** Request-id sets older rows still carry; see `upsertSpend`. */
@@ -57,6 +65,21 @@ type SpendUpdate = NonNullable<NonNullable<TransactWriteCommandInput['TransactIt
 export const dedupKey = (rowPrincipal: string, sk: string, requestId: string): string =>
   `${rowPrincipal}|${sk}|${requestId}`;
 
+/**
+ * Second marker for a primary (role-keyed) row, without the principal or the
+ * period. One request belongs to one caller, so a primary row for the same
+ * target and request under any other principal key is a replay: the log-ARN
+ * key and the CloudTrail key can differ (a role path the meter could not
+ * read), and this keeps a replay under the other key from counting the
+ * request twice. The period is left out because it follows the row
+ * principal's budget window, which can differ between the two keys.
+ * shortcut: a request metered before this marker existed has only its row
+ * marker, so a cross-key replay of it during the upgrade still counts once
+ * more; redelivery windows are hours.
+ */
+export const primaryDedupKey = (target: string, requestId: string): string =>
+  `primary|${target}|${requestId}`;
+
 const cancellationCodes = (err: unknown): string[] =>
   ((err as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons ?? [])
     .map((reason) => reason.Code ?? 'None');
@@ -67,26 +90,32 @@ const cancellationCodes = (err: unknown): string[] =>
  * marker already exists (a replay). A cancellation caused only by another
  * transaction on the same row is retried; anything else is thrown.
  */
-export const commitOnce = async (dedupId: string, update: SpendUpdate): Promise<boolean> => {
+export const commitOnce = async (
+  dedupId: string,
+  update: SpendUpdate,
+  primaryDedupId?: string,
+): Promise<boolean> => {
+  const marker = (id: string) => ({
+    Put: {
+      TableName: METER_DEDUP_TABLE,
+      Item: { id, ttl: Math.floor(Date.now() / 1000) + DEDUP_TTL_SECONDS },
+      ConditionExpression: 'attribute_not_exists(id)',
+    },
+  });
   for (let attempt = 1; ; attempt++) {
     try {
       await ddb.send(new TransactWriteCommand({
         TransactItems: [
-          {
-            Put: {
-              TableName: METER_DEDUP_TABLE,
-              Item: { id: dedupId, ttl: Math.floor(Date.now() / 1000) + DEDUP_TTL_SECONDS },
-              ConditionExpression: 'attribute_not_exists(id)',
-            },
-          },
+          marker(dedupId),
           { Update: update },
+          ...(primaryDedupId ? [marker(primaryDedupId)] : []),
         ],
       }));
       return true;
     } catch (err) {
       if ((err as { name?: string }).name !== 'TransactionCanceledException') throw err;
       const codes = cancellationCodes(err);
-      if (codes[0] === 'ConditionalCheckFailed') return false;
+      if (codes[0] === 'ConditionalCheckFailed' || codes[2] === 'ConditionalCheckFailed') return false;
       if (!codes.includes('TransactionConflict') || attempt >= TRANSACTION_ATTEMPTS) throw err;
       await new Promise((resolve) => setTimeout(resolve, attempt * (20 + Math.random() * 80)));
     }
@@ -311,6 +340,9 @@ interface MeterPayload {
   usage: UsageCounts;
   region: string;
   eventTime: string;
+  /** Set when the role-keyed rows were already committed from the log's own
+   *  ARN; a drain of this payload then writes only the identity-lens rows. */
+  primaryCommitted?: boolean;
 }
 
 const isCwlEvent = (e: unknown): e is CloudWatchLogsEvent =>
@@ -534,7 +566,7 @@ const upsertSpend = async (
     // it when at least one alias (#ttl or a `usage_`/`cost_`/`region_`
     // placeholder) was registered.
     ...(Object.keys(exprNames).length > 0 ? { ExpressionAttributeNames: exprNames } : {}),
-  });
+  }, lens ? undefined : primaryDedupKey(target, payload.requestId));
   // Already processed — idempotent retry.
   if (!committed) return;
   metrics.addMetric('MeterSpendCommitted', MetricUnit.Count, 1);
@@ -676,9 +708,20 @@ export interface MeterIdentity {
   sourceIdentity?: string;
 }
 
-const lookupIdentity = async (requestId: string): Promise<MeterIdentity | undefined> => {
+/** `consistentRead` is for callers that must see a row identity-cache has
+ *  just written (the identity-arrived drain, and the re-read after this
+ *  meter parks a log): an eventually consistent GetItem issued right after
+ *  the Put may not reflect it yet. */
+const lookupIdentity = async (
+  requestId: string,
+  consistentRead = false,
+): Promise<MeterIdentity | undefined> => {
   const r = await ddb.send(
-    new GetCommand({ TableName: IDENTITY_CACHE_TABLE, Key: { requestId } }),
+    new GetCommand({
+      TableName: IDENTITY_CACHE_TABLE,
+      Key: { requestId },
+      ...(consistentRead ? { ConsistentRead: true } : {}),
+    }),
   );
   const principal = r.Item?.principal as string | undefined;
   if (!principal) return undefined;
@@ -696,12 +739,11 @@ const writePending = async (payload: MeterPayload): Promise<void> => {
       Item: { ...payload, ttl: oneHourFromNowEpoch() },
     }),
   );
-  metrics.addMetric('MeterUnjoined', MetricUnit.Count, 1);
 };
 
 const readPending = async (requestId: string): Promise<MeterPayload | undefined> => {
   const r = await ddb.send(
-    new GetCommand({ TableName: PENDING_METER_TABLE, Key: { requestId } }),
+    new GetCommand({ TableName: PENDING_METER_TABLE, Key: { requestId }, ConsistentRead: true }),
   );
   return r.Item as MeterPayload | undefined;
 };
@@ -779,6 +821,75 @@ const singleImageCount = (log: BedrockInvocationLog): number | undefined => {
 const hasUsage = (log: BedrockInvocationLog): boolean =>
   Object.values(extractUsage(log)).some((count) => Number.isFinite(count) && count! > 0);
 
+const iam = new IAMClient({});
+/** Set on the deployed meter; unset in unit tests, which read IAM in-process. */
+const HOME_ACCOUNT_ID = process.env.AWS_ACCOUNT_ID;
+
+const roleKeyCacheTtlMs = 5 * 60 * 1000;
+/** `fellBack`: the role path could not be read, so `principal` is the path-less key. */
+const roleKeyCache = new Map<string, { principal: string; fellBack: boolean; expiresAt: number }>();
+
+/** IAM and STS errors that won't change on retry: the role isn't readable from here. */
+const DEFINITIVE_IAM_ERROR = /^(NoSuchEntity|AccessDenied)/;
+
+/**
+ * Principal key for an invocation-log `identity.arn`, matching what
+ * `canonicalize()` derives from CloudTrail for the same caller. CloudTrail
+ * keys an assumed role by its `sessionIssuer.arn`, which includes the role's
+ * IAM path (`role/team/ml/<Role>`, and for SSO
+ * `role/aws-reserved/sso.amazonaws.com/<region>/AWSReservedSSO_...`). The STS
+ * session ARN in the log names the role only, so the full role ARN is read
+ * from IAM: in this account directly, in an enrolled member account through
+ * its `bbg-meter-reader` role. A transient failure (throttling) is thrown so
+ * the invocation is retried with the right key. When the role can't be read
+ * at all (deleted, or a member whose role predates the `iam:GetRole` grant)
+ * the key falls back to `canonicalizeCurPrincipal`, which is exact for roles
+ * without a path, and `MeterIdentityKeyFallback` counts it. Either way the
+ * primary-row replay marker (`commitOnce`) keeps a later replay under the
+ * CloudTrail key from counting the request again.
+ */
+const principalFromLoggedArn = async (loggedArn: string): Promise<string> => {
+  const fallback = `principal#${canonicalizeCurPrincipal(loggedArn)}`;
+  const role = assumedRoleOf(loggedArn);
+  if (!role) return fallback;
+
+  const cacheKey = `${role.accountId}/${role.roleName}`;
+  const cached = roleKeyCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    if (cached.fellBack) metrics.addMetric('MeterIdentityKeyFallback', MetricUnit.Count, 1);
+    return cached.principal;
+  }
+
+  try {
+    const client = HOME_ACCOUNT_ID
+      ? await iamForAccount(role.accountId, 'bbg-meter-reader')
+      : iam;
+    const r = await client.send(new GetRoleCommand({ RoleName: role.roleName }));
+    const roleArn = r.Role?.Arn;
+    // A role of the same name in another account is a different principal.
+    const fellBack = !roleArn?.startsWith(`arn:aws:iam::${role.accountId}:role/`);
+    const principal = fellBack ? fallback : `principal#${roleArn}`;
+    if (fellBack) metrics.addMetric('MeterIdentityKeyFallback', MetricUnit.Count, 1);
+    roleKeyCache.set(cacheKey, { principal, fellBack, expiresAt: Date.now() + roleKeyCacheTtlMs });
+    return principal;
+  } catch (err) {
+    const name = (err as Error).name ?? '';
+    if (!DEFINITIVE_IAM_ERROR.test(name)) throw err;
+    logger.warn('IAM role lookup failed; keying spend without the role path', {
+      roleName: role.roleName,
+      accountId: role.accountId,
+      err: (err as Error).message,
+    });
+    metrics.addMetric('MeterIdentityKeyFallback', MetricUnit.Count, 1);
+    roleKeyCache.set(cacheKey, {
+      principal: fallback,
+      fellBack: true,
+      expiresAt: Date.now() + roleKeyCacheTtlMs,
+    });
+    return fallback;
+  }
+};
+
 const processInvocation = async (log: BedrockInvocationLog): Promise<void> => {
   if (!log.requestId || !log.modelId) return;
 
@@ -840,14 +951,38 @@ const processInvocation = async (log: BedrockInvocationLog): Promise<void> => {
     // callers normalize to a best-effort sessionIssuer key (see its docstring)
     // — the CloudTrail path remains the accurate source for those.
     metrics.addMetric('MeterIdentityFromLog', MetricUnit.Count, 1);
-    await commitJoinedSpend(
-      { principal: `principal#${canonicalizeCurPrincipal(loggedArn)}` },
-      payload,
-    );
+    await commitJoinedSpend({ principal: await principalFromLoggedArn(loggedArn) }, payload);
+    // The log carries no SSO user or sourceIdentity, so that commit wrote no
+    // identity-lens rows. Park the payload, marked so a later join writes
+    // only the lens rows, for the CloudTrail join to add them.
+    await parkUntilJoined({ ...payload, primaryCommitted: true });
     return;
   }
 
+  await parkUntilJoined(payload);
+};
+
+/**
+ * Park a payload in PendingMeter for the CloudTrail join, then re-read
+ * IdentityCache strongly consistently. identity-cache Puts IdentityCache and
+ * then reads PendingMeter (also consistently); this side Puts PendingMeter
+ * and then reads IdentityCache, so at least one of the two sees the other's
+ * row. If identity-cache handled the CloudTrail event between the first
+ * lookup and this Put, it found no pending row and emitted no
+ * `bbg.identity-arrived`, so the join is completed here. If both sides
+ * commit, MeterDedup absorbs the second.
+ */
+const parkUntilJoined = async (payload: MeterPayload): Promise<void> => {
   await writePending(payload);
+  const late = await lookupIdentity(payload.requestId, true);
+  if (!late) {
+    if (!payload.primaryCommitted) metrics.addMetric('MeterUnjoined', MetricUnit.Count, 1);
+    return;
+  }
+  await commitJoinedSpend(late, payload);
+  await ddb.send(
+    new DeleteCommand({ TableName: PENDING_METER_TABLE, Key: { requestId: payload.requestId } }),
+  );
 };
 
 const commitJoinedSpend = async (
@@ -866,16 +1001,19 @@ const commitJoinedSpend = async (
 
   // Primary role-keyed rows (unchanged): a per-model row (always) and a
   // per-profile row (when an inference profile was used) so admins can
-  // budget either dimension.
-  await upsertSpend(principal, modelTarget, payload, pricing, routing);
-  if (payload.inferenceProfileArn) {
-    await upsertSpend(
-      principal,
-      `profile#${payload.inferenceProfileArn}`,
-      payload,
-      pricing,
-      routing,
-    );
+  // budget either dimension. A payload committed from the log's own ARN
+  // already has them, so a later join writes only the lens rows.
+  if (!payload.primaryCommitted) {
+    await upsertSpend(principal, modelTarget, payload, pricing, routing);
+    if (payload.inferenceProfileArn) {
+      await upsertSpend(
+        principal,
+        `profile#${payload.inferenceProfileArn}`,
+        payload,
+        pricing,
+        routing,
+      );
+    }
   }
 
   // Identity-lens rows (model target only): the per-identity view of the
@@ -949,6 +1087,10 @@ export const handler = async (
   let processed = 0;
   let ddbReads = 0;
   let ddbWrites = 0;
+  // Logs that could not be metered. The handler fails after the rest of the
+  // batch so Lambda retries the event and dead-letters it once the retries are
+  // exhausted; replaying already-metered logs is a no-op (MeterDedup).
+  let failed = 0;
 
   if (isCwlEvent(event)) {
     const logs = decodeCwlEvent(event);
@@ -967,6 +1109,7 @@ export const handler = async (
           region: log.region,
           timestamp: log.timestamp,
         });
+        failed++;
       }
     }
   } else if (isRemoteBedrockInvocationEvent(event)) {
@@ -985,6 +1128,7 @@ export const handler = async (
         err: (err as Error).message,
         sourceRegion: event.detail.sourceRegion,
       });
+      failed++;
     }
   } else if (isIdentityArrivedEvent(event)) {
     // Drain pending meter rows now that the identity is known.
@@ -995,10 +1139,11 @@ export const handler = async (
       try {
         // The event carries only the principal string; re-read the full
         // IdentityCache row (which the identity-cache Lambda just wrote,
-        // triggering this event) so the drain path also emits the
+        // triggering this event) with a strongly consistent read, so the
+        // Put is visible, and the drain path also emits the
         // sso-user/source-identity lens rows. Fall back to a
         // principal-only identity if the row is somehow gone (TTL race).
-        const identity = (await lookupIdentity(requestId)) ?? { principal };
+        const identity = (await lookupIdentity(requestId, true)) ?? { principal };
         ddbReads += 1; // identity re-lookup
         await commitJoinedSpend(identity, payload);
         ddbReads += 1; // pricing lookup
@@ -1009,11 +1154,40 @@ export const handler = async (
           requestId,
           err: (err as Error).message,
         });
+        // The spend is not (fully) recorded and the pending row is the only
+        // copy of the usage: keep it and fail the invocation, so Lambda's
+        // async retries run the drain again and then the metering DLQ keeps
+        // the event for a redrive. Extend the row's 1-hour TTL past the DLQ's
+        // 14-day retention so a redrive still finds it (best effort: the
+        // failure may be DynamoDB itself). MeterDedup makes the re-commit of
+        // any already-written row a no-op.
+        await ddb
+          .send(
+            new UpdateCommand({
+              TableName: PENDING_METER_TABLE,
+              Key: { requestId },
+              UpdateExpression: 'SET #ttl = :ttl',
+              // Never create a stub: the log's own park may have committed
+              // and deleted the row meanwhile.
+              ConditionExpression: 'attribute_exists(requestId)',
+              ExpressionAttributeNames: { '#ttl': 'ttl' },
+              ExpressionAttributeValues: {
+                ':ttl': Math.floor(Date.now() / 1000) + PENDING_REDRIVE_TTL_SECONDS,
+              },
+            }),
+          )
+          .catch((ttlErr: unknown) => {
+            if ((ttlErr as { name?: string }).name === 'ConditionalCheckFailedException') return;
+            logger.warn('Could not extend the pending row TTL for a redrive', {
+              requestId,
+              err: (ttlErr as Error).message,
+            });
+          });
+        throw err;
       }
-      // Delete the pending row regardless: if the commit succeeded we're
-      // done; if this requestId already has a MeterDedup marker, the spend
-      // is already accounted for. Either way the pending row is no longer
-      // useful.
+      // The commit succeeded, or this requestId already has a MeterDedup
+      // marker (commitOnce returns false) and the spend is already accounted
+      // for. Either way the pending row is no longer useful.
       await ddb.send(new DeleteCommand({ TableName: PENDING_METER_TABLE, Key: { requestId } }));
       ddbWrites += 1;
     }
@@ -1031,6 +1205,7 @@ export const handler = async (
   });
 
   metrics.publishStoredMetrics();
+  if (failed > 0) throw new Error(`meter failed to process ${failed} invocation log(s)`);
   return { processed };
 };
 import { IMAGE_GENERATION_PRICES } from '../pricing-refresher/published-pricing.js';

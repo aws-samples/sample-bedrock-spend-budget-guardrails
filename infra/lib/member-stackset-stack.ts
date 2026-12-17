@@ -89,8 +89,9 @@ export interface MemberStackSetStackProps extends cdk.StackProps {
  *   - `bbg-enforcement` — assumed by the home enforcement Lambda. Can
  *     attach/detach/create/delete `bbg-deny-*` IAM policies in the
  *     member, scoped via `iam:PolicyARN` ArnEquals condition.
- *   - `bbg-meter-reader` — assumed by the home meter Lambda. Reserved
- *     for future cross-account log forwarding (currently unused).
+ *   - `bbg-meter-reader` — assumed by the home meter Lambda to read a
+ *     member role's IAM path (`iam:GetRole`) when an invocation log beats
+ *     its CloudTrail event.
  *
  * Self-managed permission model — operator must one-time bootstrap
  * `AWSCloudFormationStackSetExecutionRole` in each member account
@@ -340,7 +341,7 @@ def handler(event, _ctx):
           Properties: {
             RoleName: "bbg-meter-reader",
             Description:
-              "BBG cross-account meter-reader role. Reserved for future use; trusted by the home-account meter Lambda.",
+              "BBG cross-account meter-reader role; trusted by the home-account meter Lambda, which reads role paths with it.",
             AssumeRolePolicyDocument: {
               Version: "2012-10-17",
               Statement: [
@@ -374,6 +375,16 @@ def handler(event, _ctx):
                       Resource: {
                         "Fn::Sub":
                           "arn:aws:logs:*:${AWS::AccountId}:log-group:/aws/bedrock/*",
+                      },
+                    },
+                    {
+                      // The home meter reads a member role's IAM path to key
+                      // spend that arrives before its CloudTrail event.
+                      Sid: "BbgReadRolePath",
+                      Effect: "Allow",
+                      Action: ["iam:GetRole"],
+                      Resource: {
+                        "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:role/*",
                       },
                     },
                   ],

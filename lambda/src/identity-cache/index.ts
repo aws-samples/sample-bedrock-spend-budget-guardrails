@@ -16,6 +16,14 @@ const PRINCIPALS_SEEN_TABLE = process.env.PRINCIPALS_SEEN_TABLE!;
 // configurable lookback window on the Identities page.
 const PRINCIPALS_SEEN_TTL_SECONDS = 30 * 24 * 3600;
 
+// IdentityCache rows must outlive every way the matching invocation-log
+// record can still reach the meter: async Lambda retries (up to 6 hours) and a
+// redrive from the 14-day metering DLQ. A log that misses the row is parked in
+// PendingMeter, and this handler has already run, so nothing would drain it.
+// 15 days covers both; a row holds the caller's SSO user and source identity,
+// so it is kept no longer than that.
+const IDENTITY_CACHE_TTL_SECONDS = 15 * 24 * 3600;
+
 const iam = new IAMClient({});
 const events = new EventBridgeClient({});
 
@@ -130,7 +138,7 @@ export const handler = async (
         ssoUser: canonical.ssoUser,
         eventTime: detail.eventTime,
         region: detail.awsRegion,
-        ttl: oneHourFromNowEpoch(),
+        ttl: Math.floor(Date.now() / 1000) + IDENTITY_CACHE_TTL_SECONDS,
       },
     }),
   );
@@ -185,16 +193,23 @@ export const handler = async (
   }
 
   // 4. If a meter event already landed for this requestId, emit
-  //    identity-arrived so the meter can complete the join.
+  //    identity-arrived so the meter can complete the join. The read is
+  //    strongly consistent: the meter Puts its PendingMeter row and then
+  //    re-reads IdentityCache consistently, so at least one of the two reads
+  //    sees the other side's write.
   let pendingItem: Record<string, unknown> | undefined;
   try {
     const pending = await ddb.send(
-      new GetCommand({ TableName: PENDING_METER_TABLE, Key: { requestId } }),
+      new GetCommand({ TableName: PENDING_METER_TABLE, Key: { requestId }, ConsistentRead: true }),
     );
     ddbReads += 1;
     pendingItem = pending.Item;
   } catch (err) {
+    // Rethrow so the async retry / DLQ re-runs the invocation: if a parked
+    // log is there, nothing else emits identity-arrived for it, and returning
+    // ok would leave the metered spend permanently unjoined.
     logger.warn('PendingMeter lookup failed', { err: (err as Error).message });
+    throw err;
   }
   if (pendingItem) {
     metrics.addMetric('IdentityArrivedAfterMeter', MetricUnit.Count, 1);

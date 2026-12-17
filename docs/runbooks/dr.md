@@ -16,7 +16,7 @@ The data planes have layered protection: every DynamoDB table has Point-in-Time 
 |---|---|---|---|
 | Budgets DDB (`prod-bbg-budgets`) | 5 min | 30 min | PITR (35-day window) + ad-hoc on-demand backup before risky migrations |
 | RunningSpend DDB (`prod-bbg-running-spend`) | 5 min | 30 min | PITR (35-day window). Stream is best-effort; lost stream events are recoverable from the JSONL ledger in `LedgerBucket`. |
-| IdentityCache DDB (`prod-bbg-identity-cache`) | 1 hour | 1 hour | PITR. TTL-bounded (≤ 7 days), so stale-after-restore rows self-evict. |
+| IdentityCache DDB (`prod-bbg-identity-cache`) | 1 hour | 1 hour | PITR. TTL-bounded (≤ 15 days), so stale-after-restore rows self-evict. |
 | Pricing DDB (`prod-bbg-pricing`) | 24 hours | 4 hours | PITR. Daily `pricing-refresher` Lambda re-populates from AWS Pricing API on its own — restore is optional. |
 | InferenceProfiles DDB (`prod-bbg-inference-profiles`) | 24 hours | 4 hours | PITR. Daily `inference-profile-refresher` Lambda re-populates from `bedrock:ListInferenceProfiles` — restore is optional. |
 | PendingMeter DDB (`prod-bbg-pending-meter`) | 1 hour | 1 hour | PITR. TTL-bounded (≤ 24 hours); stuck rows are drained by `scripts/drain-pending.ts`. |

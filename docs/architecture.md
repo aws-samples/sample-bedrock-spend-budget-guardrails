@@ -83,9 +83,9 @@ All tables are on-demand, PITR-enabled, and encrypted with the shared data-plane
 |---|---|---|---|---|
 | `Budgets` | `principal` / `target` (`model#<id>` \| `model#*` \| `profile#<arn>` \| `profile#*`) | `byTarget` (`target`, `principal`) | — | Operator-authored limits. Stream (`NEW_AND_OLD_IMAGES`) feeds the opt-in `budgets-action-sync`. |
 | `RunningSpend` | `principal` / `sk` = `period#YYYY-MM#target#<id>` | `byPeriod` (`period`, `principal`) | `ttl`, ~13 months of history | The meter's accumulator. Stream feeds `enforcement`, `ledger-writer`, and `notify`. |
-| `IdentityCache` | `requestId` | — | `ttl`, 1 hour | The requestId join target written by `identity-cache`. |
+| `IdentityCache` | `requestId` | — | `ttl`, 15 days | The requestId join target written by `identity-cache`. Outlives async retries and metering DLQ redrives of the invocation log. |
 | `PendingMeter` | `requestId` | — | `ttl`, 1 hour | Invocations parked waiting for identity to arrive. |
-| `MeterDedup` | `id` = `<row principal>\|<row sk>\|<requestId>` | — | `ttl`, 35 days | The meter's replay guard, one marker per spend row and request. Kept off `RunningSpend` so spend rows stay small. |
+| `MeterDedup` | `id` = `<row principal>\|<row sk>\|<requestId>`, plus `primary\|<target>\|<requestId>` for primary rows | — | `ttl`, 35 days | The meter's replay guard, one marker per spend row and request; the primary marker also refuses a replay under another principal key. Kept off `RunningSpend` so spend rows stay small. |
 | `Pricing` | `model` | — | — | Per-model `regionRates`, refreshed daily. **Also holds the reserved `discount#*` namespace** — custom-discount rows never collide with a real model row. |
 | `InferenceProfiles` | `profileArn` | `byModel` (`modelId`, `profileArn`) | — | CRIS profile → target model/region resolution. |
 | `AgentSessions` | `agentSessionId` | — | `ttl`, 7 days | Multi-agent supervisor → collaborator rollup. |
@@ -105,7 +105,7 @@ All tables are on-demand, PITR-enabled, and encrypted with the shared data-plane
 | `meter` | CWL subscription + `bbg.identity-arrived` + cross-region/account `bbg.bedrock-invocation` events | Multi-dimensional cost compute, discount scaling, `RunningSpend` accumulation. |
 | `identity-cache` | EventBridge rule on Bedrock API-call events (default bus) | Canonicalizes `userIdentity` for every caller type; upserts `PrincipalsSeen`. |
 | `enforcement` | `RunningSpend` DDB stream | USD + RPM/TPM evaluation; creates and attaches `bbg-deny-*` (cross-account aware). |
-| `period-rollover` | EventBridge Scheduler (monthly / weekly / daily / 5h) + on-demand invoke | Detaches and deletes deny policies; resets spend rows. |
+| `period-rollover` | EventBridge Scheduler (monthly / weekly / daily / 5h, each with a recheck pass 10 minutes after the boundary) + on-demand invoke | Detaches and deletes deny policies; clears the enforcement stamp on closed-period spend rows. |
 | `notify` | `RunningSpend` DDB stream | SES threshold + enforcement emails. Routes identity-lens rows to the SSO user's own address; falls back to `bbg:notifyOpsFallbackAddress` for principals with no mapped human. |
 | `ledger-writer` | `RunningSpend` DDB stream | Appends JSONL to the S3 ledger for Athena. |
 | `pricing-refresher` | EventBridge Scheduler, `cron(0 3 * * ? *)` | AWS Pricing API → `Pricing` table across three Bedrock service codes. |

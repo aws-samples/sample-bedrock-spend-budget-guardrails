@@ -26,7 +26,7 @@ Per-alarm runbooks live under [`alarms/`](alarms/) — one file per CloudWatch a
 
 Each Lambda + cross-cutting component has its own runbook under this directory:
 
-- [`meter.md`](meter.md) — inputs (CWL subscription + `bbg.identity-arrived` events + cross-region / cross-account `bbg.bedrock-invocation` EventBridge events from member accounts), outputs (`RunningSpend` + `PendingMeter`), idempotency via `processedRequestIds`.
+- [`meter.md`](meter.md) — inputs (CWL subscription + `bbg.identity-arrived` events + cross-region / cross-account `bbg.bedrock-invocation` EventBridge events from member accounts), outputs (`RunningSpend` + `PendingMeter`), idempotency via `MeterDedup` markers.
 - [`meter-unjoined.md`](meter-unjoined.md) — what to do when the meter sees an invocation but identity-cache hasn't arrived yet.
 - [`identity-cache.md`](identity-cache.md) — EventBridge consumer; canonicalization for 5 caller types (IAM user, IAM role, SSO, Federated, AssumedRole, Bedrock Agent service role).
 - [`enforcement.md`](enforcement.md) — DDB stream consumer; creates + attaches `bbg-deny-*` policies. Cross-account writes via member's `bbg-enforcement` role (assume-role helper in `lambda/src/shared/iam-cross-account.ts`, 1-hour client cache).

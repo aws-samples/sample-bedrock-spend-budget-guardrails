@@ -254,7 +254,13 @@ export class MeteringStack extends cdk.Stack {
       memorySize: 512,
       // Only the home-region meter writes markers; keeping this out of
       // commonEnv avoids a cross-region reference from every forwarder.
-      environment: { ...commonEnv, METER_DEDUP_TABLE: data.meterDedup.tableName },
+      // AWS_ACCOUNT_ID tells the meter which roles it reads in-account and
+      // which through a member's bbg-meter-reader role.
+      environment: {
+        ...commonEnv,
+        METER_DEDUP_TABLE: data.meterDedup.tableName,
+        AWS_ACCOUNT_ID: this.account,
+      },
       deadLetterQueue: dlq,
     });
 
@@ -302,6 +308,17 @@ export class MeteringStack extends cdk.Stack {
     // skip-cache check whether any rate-limited budget exists for the
     // principal before doing the bucket write.
     data.rateCounters.grantReadWriteData(this.meter);
+    // When the invocation log beats CloudTrail, the meter keys spend from the
+    // log's STS session ARN; iam:GetRole recovers the role's path so the key
+    // matches the CloudTrail-derived principal. Read-only, this account's
+    // roles only; a member account's role is read through that member's
+    // bbg-meter-reader role (member-stackset-stack.ts).
+    this.meter.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["iam:GetRole"],
+        resources: [`arn:aws:iam::${this.account}:role/*`],
+      }),
+    );
 
     data.identityCache.grantReadWriteData(this.identityCache);
     data.pendingMeter.grantReadWriteData(this.identityCache);

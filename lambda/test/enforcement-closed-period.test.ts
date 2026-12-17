@@ -234,6 +234,44 @@ describe('enforcement for a period that has already been rolled over', () => {
     }).toEqual({ attaches: 0, stamp: undefined });
   });
 
+  it('does not retry the attach once the period has closed, and takes its stamp back', async () => {
+    // Every check passes at 23:59:59.900 and the stamp commits; IAM throttles
+    // the first AttachUserPolicy and the throttle comes back after midnight.
+    const enforcement = await importEnforcement();
+    vi.setSystemTime(new Date('2026-05-31T23:59:59.900Z'));
+    const period = '2026-05';
+    const sk = `period#${period}#target#${TARGET}`;
+    const stored: Record<string, unknown> = { principal: PRINCIPAL, sk, period, target: TARGET, spendUsd: 12.5 };
+    mockBreachPath();
+    ddbMock.on(UpdateCommand).callsFake(
+      async (i: { UpdateExpression: string; ExpressionAttributeValues: Record<string, unknown> }) => {
+        if (i.UpdateExpression.startsWith('SET enforcementPolicyArn')) {
+          stored.enforcementPolicyArn = i.ExpressionAttributeValues[':a'];
+        } else if (i.UpdateExpression.startsWith('REMOVE enforcementPolicyArn')) {
+          if (stored.enforcementPolicyArn !== i.ExpressionAttributeValues[':a']) {
+            throw Object.assign(new Error('ccf'), { name: 'ConditionalCheckFailedException' });
+          }
+          delete stored.enforcementPolicyArn;
+        }
+        return {};
+      },
+    );
+    const attachedAt: string[] = [];
+    iamMock.on(AttachUserPolicyCommand).callsFake(async () => {
+      attachedAt.push(new Date().toISOString());
+      if (attachedAt.length === 1) {
+        vi.setSystemTime(new Date('2026-06-01T00:00:00.050Z'));
+        throw Object.assign(new Error('Rate exceeded'), { name: 'Throttling' });
+      }
+      return {};
+    });
+
+    await enforcement(breachRecord(period, '2026-05-31T23:59:59.800Z') as never);
+
+    expect(attachedAt).toHaveLength(1);
+    expect(stored.enforcementPolicyArn).toBeUndefined();
+  });
+
   it('skips a bookkeeping-only stream record (stamp, release or notify write)', async () => {
     vi.setSystemTime(new Date('2026-06-01T00:00:05Z'));
     mockBreachPath();

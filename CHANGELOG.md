@@ -8,6 +8,22 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-17
+
+### Security
+
+- Updated `vite` to 8.3.8 to resolve a critical advisory in its development server: when the dev server is exposed to the network, a remote request could run code on the developer's machine. Vite only builds the web app and runs its local dev server; it is not part of a deployment. No configuration or operator action is needed.
+- Updated `semver` to 7.8.6 and 5.7.3 to resolve a denial-of-service advisory in its version-range parsing, where a crafted range string could take a long time to parse. Both copies come from the AWS X-Ray SDK that the Lambda functions' tracer uses, which only compares the Node.js and AWS SDK versions against fixed minimums. No configuration or operator action is needed.
+
+### Fixed
+
+- Amazon Ergo 1.0 now gets its AWS Price List rates. The Price List names it "Amazon Ergo 1.0" while Bedrock lists it as "Ergo 1.0", so the daily pricing refresh found no match, left the model unpriced, and raised the pricing-gap alarm. Usage before the next refresh after this update is not repriced.
+- A released deny now stays released. After the period rollover or the admin Release button removed a deny, the write that cleared its record reached the enforcement function as a spend update, and the same deny was re-created and attached again within seconds without any new spend. A principal denied when a period ended stayed denied into the next period, and Release reported success while the principal stayed blocked. A released principal who is still over budget is denied again when their next request is metered.
+- Usage that is logged after its period has ended no longer attaches a deny for that closed period. The rollover had already run for it and never revisits it, so such a deny stayed attached in later periods until an admin released it. The late usage is still recorded against its own period, and each skipped deny counts in the new `EnforcementSkippedClosedPeriod` metric.
+- The period rollover now finishes cleaning up a deny whose policy an earlier run already deleted. Before, every rerun failed on the missing policy and kept the record of it, and the admin Release for that budget then returned an error. Release also succeeds when the policy it would remove is already gone.
+- The admin Release button now removes every deny recorded for the budget. When an older period still had a deny left over from a failed rollover, Release removed only that one, reported success, and left the current deny in place.
+- The admin activity feed no longer drops the oldest day of the selected window when a page runs out of lookups on that day, including with a type filter; it returns a cursor to the rest of that day. A one-day view requested at UTC midnight also no longer pages back without end through days outside the window.
+
 ## [1.4.10] - 2026-12-11
 
 ### Security
@@ -178,7 +194,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v1.4.10...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.5.0
 [1.4.10]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.4.10
 [1.4.9]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.4.9
 [1.4.8]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.4.8

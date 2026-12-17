@@ -92,6 +92,15 @@ vi.mock('../src/shared/powertools.js', async () => {
   };
 });
 
+// The fixture rows are for the 2026-05 monthly period; keep the clock inside it.
+beforeEach(() => {
+  vi.useFakeTimers({ now: new Date('2026-05-20T12:00:00Z'), toFake: ['Date'] });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 const importHandler = async () => {
   const mod = await import('../src/enforcement/index.js');
   return mod.handler;
@@ -263,6 +272,7 @@ describe('policy creation across budget windows', () => {
   });
 
   it.each(WINDOWS)('creates, records, and attaches a deny for a %s breach', async (window) => {
+    vi.setSystemTime(new Date('2026-09-21T12:00:00Z'));
     const period = periodFor(window, new Date('2026-09-21T12:00:00Z'));
     const event = makeStreamEvent();
     const image = event.Records[0].dynamodb.NewImage;

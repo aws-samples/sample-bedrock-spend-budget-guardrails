@@ -121,7 +121,7 @@ If a single run consistently times out, bump the Lambda timeout in `infra/lib/en
 
 - **The whole rollover is idempotent.** Re-invoking for the same period:
   - Re-queries the GSI (rows already deleted → no-op).
-  - For each row with `enforcementPolicyArn` still present: re-detaches (no-op if already detached, swallowed warn if so), re-lists versions, re-deletes versions (no-op if already gone), re-deletes the policy (404 → no-op).
+  - For each row with `enforcementPolicyArn` still present: re-detaches (no-op if already detached, swallowed warn if so), re-lists versions, re-deletes versions (no-op if already gone), re-deletes the policy (404 → no-op). If an earlier run already deleted the policy, `ListEntitiesForPolicy` returns `NoSuchEntity`; once that repeats for about 3 seconds (a just-created policy can briefly read as missing), it counts as removed, so the stamp is cleared instead of failing the row again.
   - Deletes the spend row (404 → no-op).
 - **Safe to invoke multiple periods in sequence** — each invocation only touches its target period.
 - **`detachAndDelete()` retries each IAM call 3x (jittered backoff) and emits a metric on persistent failure** — `bbg.PeriodRolloverDetachFailure` (with a `principal` dimension) for detach failures and `bbg.PeriodRolloverDeleteFailure` (with a `policyArn` dimension) for delete failures. Both have CloudWatch alarms that page the on-call. The row's cleanup also continues past per-principal failures so one bad principal doesn't block the rest of the rollover.

@@ -1,0 +1,1010 @@
+[
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "cache read tokens batch",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-cache-read-tokens-batch",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "batch",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "JCF64TAM5CHAJ67R"
+  },
+  "terms": {
+   "OnDemand": {
+    "JCF64TAM5CHAJ67R.JRTCKXETXF": {
+     "priceDimensions": {
+      "JCF64TAM5CHAJ67R.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.000033 per 1K token for amazon.ergo-1.0-mantle-cache-read-tokens-batch in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "JCF64TAM5CHAJ67R.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0000330000"
+       }
+      }
+     },
+     "sku": "JCF64TAM5CHAJ67R",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Cache read tokens flex",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-cache-read-tokens-flex",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "flex",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "5D4APA7DEUSMNSVQ"
+  },
+  "terms": {
+   "OnDemand": {
+    "5D4APA7DEUSMNSVQ.JRTCKXETXF": {
+     "priceDimensions": {
+      "5D4APA7DEUSMNSVQ.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.000033 per 1K token for amazon.ergo-1.0-mantle-cache-read-tokens-flex in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "5D4APA7DEUSMNSVQ.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0000330000"
+       }
+      }
+     },
+     "sku": "5D4APA7DEUSMNSVQ",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "cache read tokens global batch",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-cache-read-tokens-global-batch",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "global-batch",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "JC5MPJYQ8AZMTSGD"
+  },
+  "terms": {
+   "OnDemand": {
+    "JC5MPJYQ8AZMTSGD.JRTCKXETXF": {
+     "priceDimensions": {
+      "JC5MPJYQ8AZMTSGD.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.00003 per 1K token for amazon.ergo-1.0-mantle-cache-read-tokens-global-batch in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "JC5MPJYQ8AZMTSGD.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0000300000"
+       }
+      }
+     },
+     "sku": "JC5MPJYQ8AZMTSGD",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Cache read tokens global flex",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-cache-read-tokens-global-flex",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "global-flex",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "GP9N5HKRB2QAVAH4"
+  },
+  "terms": {
+   "OnDemand": {
+    "GP9N5HKRB2QAVAH4.JRTCKXETXF": {
+     "priceDimensions": {
+      "GP9N5HKRB2QAVAH4.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.00003 per 1K token for amazon.ergo-1.0-mantle-cache-read-tokens-global-flex in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "GP9N5HKRB2QAVAH4.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0000300000"
+       }
+      }
+     },
+     "sku": "GP9N5HKRB2QAVAH4",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Cache read tokens global",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-cache-read-tokens-global-standard",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "global-standard",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "4W3QXBQ8TE36XHNC"
+  },
+  "terms": {
+   "OnDemand": {
+    "4W3QXBQ8TE36XHNC.JRTCKXETXF": {
+     "priceDimensions": {
+      "4W3QXBQ8TE36XHNC.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.00003 per 1K token for amazon.ergo-1.0-mantle-cache-read-tokens-global-standard in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "4W3QXBQ8TE36XHNC.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0000300000"
+       }
+      }
+     },
+     "sku": "4W3QXBQ8TE36XHNC",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Cache read tokens",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-cache-read-tokens-standard",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "standard",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "BB43MC5JJUVZQHVW"
+  },
+  "terms": {
+   "OnDemand": {
+    "BB43MC5JJUVZQHVW.JRTCKXETXF": {
+     "priceDimensions": {
+      "BB43MC5JJUVZQHVW.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.000033 per 1K token for amazon.ergo-1.0-mantle-cache-read-tokens-standard in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "BB43MC5JJUVZQHVW.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0000330000"
+       }
+      }
+     },
+     "sku": "BB43MC5JJUVZQHVW",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "cache write tokens 30m batch",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-cache-write-tokens-30m-batch",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "batch",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "QS4W5PTCUQ69A333"
+  },
+  "terms": {
+   "OnDemand": {
+    "QS4W5PTCUQ69A333.JRTCKXETXF": {
+     "priceDimensions": {
+      "QS4W5PTCUQ69A333.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.001375 per 1K token for amazon.ergo-1.0-mantle-cache-write-tokens-30m-batch in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "QS4W5PTCUQ69A333.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0013750000"
+       }
+      }
+     },
+     "sku": "QS4W5PTCUQ69A333",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Cache write tokens 30m flex",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-cache-write-tokens-30m-flex",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "flex",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "FFYBJERNJCVQPU4A"
+  },
+  "terms": {
+   "OnDemand": {
+    "FFYBJERNJCVQPU4A.JRTCKXETXF": {
+     "priceDimensions": {
+      "FFYBJERNJCVQPU4A.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.001375 per 1K token for amazon.ergo-1.0-mantle-cache-write-tokens-30m-flex in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "FFYBJERNJCVQPU4A.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0013750000"
+       }
+      }
+     },
+     "sku": "FFYBJERNJCVQPU4A",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "cache write tokens 30m global batch",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-cache-write-tokens-30m-global-batch",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "global-batch",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "5QUQTPTR3H95CP69"
+  },
+  "terms": {
+   "OnDemand": {
+    "5QUQTPTR3H95CP69.JRTCKXETXF": {
+     "priceDimensions": {
+      "5QUQTPTR3H95CP69.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.00125 per 1K token for amazon.ergo-1.0-mantle-cache-write-tokens-30m-global-batch in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "5QUQTPTR3H95CP69.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0012500000"
+       }
+      }
+     },
+     "sku": "5QUQTPTR3H95CP69",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Cache write tokens 30m global flex",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-cache-write-tokens-30m-global-flex",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "global-flex",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "ZY82UGNTUSS4Q45C"
+  },
+  "terms": {
+   "OnDemand": {
+    "ZY82UGNTUSS4Q45C.JRTCKXETXF": {
+     "priceDimensions": {
+      "ZY82UGNTUSS4Q45C.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.00125 per 1K token for amazon.ergo-1.0-mantle-cache-write-tokens-30m-global-flex in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "ZY82UGNTUSS4Q45C.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0012500000"
+       }
+      }
+     },
+     "sku": "ZY82UGNTUSS4Q45C",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Cache write tokens 30m global",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-cache-write-tokens-30m-global-standard",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "global-standard",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "FXDT9RXT4TQ5B6TC"
+  },
+  "terms": {
+   "OnDemand": {
+    "FXDT9RXT4TQ5B6TC.JRTCKXETXF": {
+     "priceDimensions": {
+      "FXDT9RXT4TQ5B6TC.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.00125 per 1K token for amazon.ergo-1.0-mantle-cache-write-tokens-30m-global-standard in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "FXDT9RXT4TQ5B6TC.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0012500000"
+       }
+      }
+     },
+     "sku": "FXDT9RXT4TQ5B6TC",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Cache write tokens 30m",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-cache-write-tokens-30m-standard",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "standard",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "YFENDABT7TPZT7CT"
+  },
+  "terms": {
+   "OnDemand": {
+    "YFENDABT7TPZT7CT.JRTCKXETXF": {
+     "priceDimensions": {
+      "YFENDABT7TPZT7CT.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.001375 per 1K token for amazon.ergo-1.0-mantle-cache-write-tokens-30m-standard in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "YFENDABT7TPZT7CT.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0013750000"
+       }
+      }
+     },
+     "sku": "YFENDABT7TPZT7CT",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "input tokens batch",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-input-tokens-batch",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "batch",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "FXQW69UWGJTN8YW4"
+  },
+  "terms": {
+   "OnDemand": {
+    "FXQW69UWGJTN8YW4.JRTCKXETXF": {
+     "priceDimensions": {
+      "FXQW69UWGJTN8YW4.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.0011 per 1K token for amazon.ergo-1.0-mantle-input-tokens-batch in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "FXQW69UWGJTN8YW4.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0011000000"
+       }
+      }
+     },
+     "sku": "FXQW69UWGJTN8YW4",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Input tokens flex",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-input-tokens-flex",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "flex",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "UKZGB5BNWXVY4BYC"
+  },
+  "terms": {
+   "OnDemand": {
+    "UKZGB5BNWXVY4BYC.JRTCKXETXF": {
+     "priceDimensions": {
+      "UKZGB5BNWXVY4BYC.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.0011 per 1K token for amazon.ergo-1.0-mantle-input-tokens-flex in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "UKZGB5BNWXVY4BYC.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0011000000"
+       }
+      }
+     },
+     "sku": "UKZGB5BNWXVY4BYC",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "input tokens global batch",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-input-tokens-global-batch",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "global-batch",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "UQDY2BJDD2RTQCNR"
+  },
+  "terms": {
+   "OnDemand": {
+    "UQDY2BJDD2RTQCNR.JRTCKXETXF": {
+     "priceDimensions": {
+      "UQDY2BJDD2RTQCNR.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.001 per 1K token for amazon.ergo-1.0-mantle-input-tokens-global-batch in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "UQDY2BJDD2RTQCNR.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0010000000"
+       }
+      }
+     },
+     "sku": "UQDY2BJDD2RTQCNR",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Input tokens global flex",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-input-tokens-global-flex",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "global-flex",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "NWSKXY9ZJ97GVG5U"
+  },
+  "terms": {
+   "OnDemand": {
+    "NWSKXY9ZJ97GVG5U.JRTCKXETXF": {
+     "priceDimensions": {
+      "NWSKXY9ZJ97GVG5U.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.001 per 1K token for amazon.ergo-1.0-mantle-input-tokens-global-flex in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "NWSKXY9ZJ97GVG5U.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0010000000"
+       }
+      }
+     },
+     "sku": "NWSKXY9ZJ97GVG5U",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Input tokens global",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-input-tokens-global-standard",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "global-standard",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "3QTBVVN44MZYK4NS"
+  },
+  "terms": {
+   "OnDemand": {
+    "3QTBVVN44MZYK4NS.JRTCKXETXF": {
+     "priceDimensions": {
+      "3QTBVVN44MZYK4NS.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.001 per 1K token for amazon.ergo-1.0-mantle-input-tokens-global-standard in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "3QTBVVN44MZYK4NS.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0010000000"
+       }
+      }
+     },
+     "sku": "3QTBVVN44MZYK4NS",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Input tokens",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-input-tokens-standard",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "standard",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "3CS6G5MY9MU7T45M"
+  },
+  "terms": {
+   "OnDemand": {
+    "3CS6G5MY9MU7T45M.JRTCKXETXF": {
+     "priceDimensions": {
+      "3CS6G5MY9MU7T45M.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.0011 per 1K token for amazon.ergo-1.0-mantle-input-tokens-standard in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "3CS6G5MY9MU7T45M.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0011000000"
+       }
+      }
+     },
+     "sku": "3CS6G5MY9MU7T45M",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "output tokens batch",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-output-tokens-batch",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "batch",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "4PNPPDP3F3S8BGAA"
+  },
+  "terms": {
+   "OnDemand": {
+    "4PNPPDP3F3S8BGAA.JRTCKXETXF": {
+     "priceDimensions": {
+      "4PNPPDP3F3S8BGAA.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.0033 per 1K token for amazon.ergo-1.0-mantle-output-tokens-batch in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "4PNPPDP3F3S8BGAA.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0033000000"
+       }
+      }
+     },
+     "sku": "4PNPPDP3F3S8BGAA",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Output tokens flex",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-output-tokens-flex",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "flex",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "MHCMV5YB7GFM4YQM"
+  },
+  "terms": {
+   "OnDemand": {
+    "MHCMV5YB7GFM4YQM.JRTCKXETXF": {
+     "priceDimensions": {
+      "MHCMV5YB7GFM4YQM.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.0033 per 1K token for amazon.ergo-1.0-mantle-output-tokens-flex in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "MHCMV5YB7GFM4YQM.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0033000000"
+       }
+      }
+     },
+     "sku": "MHCMV5YB7GFM4YQM",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "output tokens global batch",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-output-tokens-global-batch",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "global-batch",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "VEC23SQG3JKUKHVT"
+  },
+  "terms": {
+   "OnDemand": {
+    "VEC23SQG3JKUKHVT.JRTCKXETXF": {
+     "priceDimensions": {
+      "VEC23SQG3JKUKHVT.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.003 per 1K token for amazon.ergo-1.0-mantle-output-tokens-global-batch in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "VEC23SQG3JKUKHVT.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0030000000"
+       }
+      }
+     },
+     "sku": "VEC23SQG3JKUKHVT",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Output tokens global flex",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-output-tokens-global-flex",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "global-flex",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "5336QSA3PZ8KK8KZ"
+  },
+  "terms": {
+   "OnDemand": {
+    "5336QSA3PZ8KK8KZ.JRTCKXETXF": {
+     "priceDimensions": {
+      "5336QSA3PZ8KK8KZ.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.003 per 1K token for amazon.ergo-1.0-mantle-output-tokens-global-flex in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "5336QSA3PZ8KK8KZ.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0030000000"
+       }
+      }
+     },
+     "sku": "5336QSA3PZ8KK8KZ",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Output tokens global",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-output-tokens-global-standard",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "global-standard",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "M666GNW44SN7XB4N"
+  },
+  "terms": {
+   "OnDemand": {
+    "M666GNW44SN7XB4N.JRTCKXETXF": {
+     "priceDimensions": {
+      "M666GNW44SN7XB4N.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.003 per 1K token for amazon.ergo-1.0-mantle-output-tokens-global-standard in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "M666GNW44SN7XB4N.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0030000000"
+       }
+      }
+     },
+     "sku": "M666GNW44SN7XB4N",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Output tokens",
+    "servicecode": "AmazonBedrock",
+    "provider": "Amazon",
+    "usagetype": "USE1-amazon.ergo-1.0-mantle-output-tokens-standard",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "Amazon Ergo 1.0",
+    "service_tier": "standard",
+    "servicename": "Amazon Bedrock",
+    "operation": ""
+   },
+   "sku": "2CH48SYFP54AX4EJ"
+  },
+  "terms": {
+   "OnDemand": {
+    "2CH48SYFP54AX4EJ.JRTCKXETXF": {
+     "priceDimensions": {
+      "2CH48SYFP54AX4EJ.JRTCKXETXF.6YS6EN2CT7": {
+       "unit": "1K tokens",
+       "endRange": "Inf",
+       "description": "$0.0033 per 1K token for amazon.ergo-1.0-mantle-output-tokens-standard in US East (N. Virginia)",
+       "appliesTo": [],
+       "rateCode": "2CH48SYFP54AX4EJ.JRTCKXETXF.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.0033000000"
+       }
+      }
+     },
+     "sku": "2CH48SYFP54AX4EJ",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "JRTCKXETXF",
+     "termAttributes": {}
+    }
+   }
+  }
+ }
+]

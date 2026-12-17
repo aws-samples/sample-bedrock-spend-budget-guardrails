@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   WINDOWS,
+  isClosedPeriod,
   nextPeriodStart,
   periodEndEpochFor,
   periodFor,
   periodStart,
   previousPeriodFor,
   spendRowTtl,
+  windowOfPeriod,
 } from '../src/shared/period.js';
 
 const utc = (
@@ -177,5 +179,48 @@ describe('spendRowTtl — RunningSpend history retention', () => {
     expect(spendRowTtl('monthly', utc(2026, 5, 21), 0)).toBeUndefined();
     expect(spendRowTtl('monthly', utc(2026, 5, 21), -1)).toBeUndefined();
     expect(spendRowTtl('monthly', utc(2026, 5, 21), Number.NaN)).toBeUndefined();
+  });
+});
+
+describe('windowOfPeriod — reads the window back from a period key', () => {
+  it.each(WINDOWS)('round-trips the %s encoding', (window) => {
+    expect(windowOfPeriod(periodFor(window, utc(2026, 5, 21, 14)))).toBe(window);
+  });
+
+  it('treats a bare or unknown-prefix key as monthly', () => {
+    expect(windowOfPeriod('2026-05')).toBe('monthly');
+    expect(windowOfPeriod('hourly:2026-05-21T14')).toBe('monthly');
+  });
+});
+
+describe('isClosedPeriod — has the rollover boundary passed', () => {
+  const now = utc(2026, 5, 21, 14, 30);
+
+  it.each(WINDOWS)('%s: the previous period is closed, the current and next are not', (window) => {
+    expect(isClosedPeriod(previousPeriodFor(window, now), now)).toBe(true);
+    expect(isClosedPeriod(periodFor(window, now), now)).toBe(false);
+    // A key one period ahead (event-time clock skew at a boundary) stays enforced.
+    expect(isClosedPeriod(periodFor(window, nextPeriodStart(window, now)), now)).toBe(false);
+  });
+
+  it.each(WINDOWS)('%s: closes exactly at the next period start', (window) => {
+    const current = periodFor(window, now);
+    const boundary = nextPeriodStart(window, now);
+    expect(isClosedPeriod(current, new Date(boundary.getTime() - 1))).toBe(false);
+    expect(isClosedPeriod(current, boundary)).toBe(true);
+  });
+
+  it('orders across a year boundary, including ISO week 53', () => {
+    expect(isClosedPeriod('2026-12', utc(2027, 1, 1))).toBe(true);
+    // 2027-01-01 is still in ISO week 2026-W53; 2027-01-04 starts 2027-W01.
+    expect(isClosedPeriod('weekly:2026-W53', utc(2027, 1, 1))).toBe(false);
+    expect(isClosedPeriod('weekly:2026-W53', utc(2027, 1, 4))).toBe(true);
+    expect(isClosedPeriod('daily:2026-12-31', utc(2027, 1, 1))).toBe(true);
+    expect(isClosedPeriod('5h:2026-12-31T20', utc(2027, 1, 1))).toBe(true);
+  });
+
+  it('does not treat a key it cannot classify as closed', () => {
+    expect(isClosedPeriod('legacy-period', now)).toBe(false);
+    expect(isClosedPeriod('hourly:2026-05-21T14', now)).toBe(false);
   });
 });

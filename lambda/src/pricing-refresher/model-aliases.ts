@@ -25,6 +25,8 @@ export const MODEL_ALIASES: Record<string, { fm?: string; ab?: string }> = {
   'cohere.embed-v4:0': { fm: 'Cohere Embed 4 Model' },
   'luma.ray-v2:0': { fm: 'Luma Ray2' },
   // AmazonBedrock `model` renames.
+  // The Price List adds the provider that LFM's "Ergo 1.0" omits (verified 2026-12-17).
+  'amazon.ergo-1.0': { ab: 'Amazon Ergo 1.0' },
   'deepseek.r1-v1:0': { ab: 'R1' },
   'deepseek.v3-v1:0': { ab: 'DeepSeek V3.1' },
   'mistral.devstral-2-123b': { ab: 'Devstral' },

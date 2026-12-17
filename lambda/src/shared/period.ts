@@ -114,6 +114,27 @@ export const previousPeriodFor = (window: Window, date: Date = new Date()): stri
 };
 
 /**
+ * Returns the window kind a period key was encoded for (see the encoding
+ * table at the top of this file). Bare keys are monthly.
+ */
+export const windowOfPeriod = (period: string): Window => {
+  const sep = period.indexOf(':');
+  const kind = sep === -1 ? '' : period.slice(0, sep);
+  return WINDOWS.find((w) => w === kind) ?? 'monthly';
+};
+
+/**
+ * True when `period` ended before the period of its window that contains
+ * `date`, i.e. its rollover boundary has passed. Keys of one window sort in
+ * time order (zero-padded, year first), so a plain string compare works. A
+ * current or future key (clock skew on an event time) is not closed, and
+ * neither is a key in an unknown format, so callers that skip closed periods
+ * keep enforcing anything they cannot classify.
+ */
+export const isClosedPeriod = (period: string, date: Date = new Date()): boolean =>
+  period < periodFor(windowOfPeriod(period), date);
+
+/**
  * Epoch seconds at the END of the period AFTER the one containing `date`.
  * Originally the TTL on RunningSpend so rollover artifacts auto-purged
  * after one period of grace. **No longer used for the row TTL** — see

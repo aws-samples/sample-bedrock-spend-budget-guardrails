@@ -126,6 +126,12 @@ const decodeAdminCursor = (raw: string | undefined): AdminCursor | undefined => 
     };
     if (typeof c.b !== 'string' || !BUCKET_RE.test(c.b)) return undefined;
     if (typeof c.f !== 'string' || !BUCKET_RE.test(c.f)) return undefined;
+    // The walk only moves back in time and stops AT the floor, so both must be
+    // real days, and a start bucket older than its floor would never stop
+    // (bucket keys sort by date).
+    if (!isRealDayBucket(c.b) || !isRealDayBucket(c.f) || c.b < c.f) return undefined;
+    // No wider than the 365-day `days` clamp a first page can ask for.
+    if (bucketTime(c.b) - bucketTime(c.f) > 364 * 86400_000) return undefined;
     // sk and p travel together (both or neither).
     const hasSk = c.sk !== undefined;
     const hasP = c.p !== undefined;
@@ -144,6 +150,12 @@ const decodeAdminCursor = (raw: string | undefined): AdminCursor | undefined => 
 };
 
 const dayBucket = (d: Date): string => `day#${d.toISOString().slice(0, 10)}`;
+/** `day#2026-02-30` and `day#2026-99-99` match BUCKET_RE but name no real day. */
+const bucketTime = (bucket: string): number => Date.parse(`${bucket.slice('day#'.length)}T00:00:00.000Z`);
+const isRealDayBucket = (bucket: string): boolean => {
+  const t = bucketTime(bucket);
+  return !Number.isNaN(t) && dayBucket(new Date(t)) === bucket;
+};
 /** One UTC day earlier than a `day#YYYY-MM-DD` bucket. */
 const prevBucket = (bucket: string): string =>
   dayBucket(new Date(Date.parse(`${bucket.slice('day#'.length)}T00:00:00.000Z`) - 86400_000));
@@ -171,9 +183,11 @@ const handleAdminActivity = async (
   const cursor = decodeAdminCursor(qs.cursor);
   // Walk window. First page: anchor today, floor at today-(days-1). Resumed
   // page: both come from the cursor so the window is STABLE across pagination
-  // (days = total reach, not per-page).
-  let bucket = cursor ? cursor.b : dayBucket(new Date());
-  const floorBucket = cursor?.f ?? dayBucket(new Date(Date.now() - (days - 1) * 86400_000));
+  // (days = total reach, not per-page). Read the clock ONCE: two reads can
+  // straddle UTC midnight and put the floor after the start bucket.
+  const now = Date.now();
+  let bucket = cursor ? cursor.b : dayBucket(new Date(now));
+  const floorBucket = cursor?.f ?? dayBucket(new Date(now - (days - 1) * 86400_000));
   // Within-bucket GSI resume needs all of {bucket, sk, principal}.
   let exclusiveStartKey: Record<string, unknown> | undefined =
     cursor?.sk && cursor?.p ? { bucket: cursor.b, sk: cursor.sk, principal: cursor.p } : undefined;
@@ -182,6 +196,8 @@ const handleAdminActivity = async (
   let queries = 0;
   /** Set to the resume position whenever more data remains at loop exit. */
   let resume: { b: string; sk?: string; p?: string } | undefined;
+  /** The floor bucket was fully drained — the walk is complete. */
+  let floorDrained = false;
 
   while (items.length < limit && queries < MAX_BUCKET_QUERIES) {
     queries += 1;
@@ -218,7 +234,10 @@ const handleAdminActivity = async (
     }
 
     // Bucket fully drained. Done if we're at the window floor.
-    if (bucket === floorBucket) break;
+    if (bucket === floorBucket) {
+      floorDrained = true;
+      break;
+    }
     bucket = prevBucket(bucket);
     exclusiveStartKey = undefined;
     // Filled exactly at the boundary → resume from the TOP of the next bucket.
@@ -230,7 +249,9 @@ const handleAdminActivity = async (
 
   // Stopped by the per-invocation query cap (not the limit, not the floor) with
   // data still pending: hand back where we are so nothing is silently dropped.
-  if (!resume && queries >= MAX_BUCKET_QUERIES && bucket !== floorBucket) {
+  // Standing ON the floor bucket is not enough: it may not have been queried
+  // yet (or only partly), so only a drained floor ends the walk.
+  if (!resume && queries >= MAX_BUCKET_QUERIES && !floorDrained) {
     resume = exclusiveStartKey
       ? { b: bucket, sk: String(exclusiveStartKey.sk), p: String(exclusiveStartKey.principal) }
       : { b: bucket };

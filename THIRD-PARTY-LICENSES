@@ -13,7 +13,7 @@ with scripts/gen-third-party-licenses.mjs after dependency changes.
 - MIT: 217
 - Apache-2.0: 111
 - BSD-3-Clause: 16
-- ISC: 10
+- ISC: 9
 - MIT-0: 5
 - BSD-2-Clause: 5
 - BlueOak-1.0.0: 3
@@ -21,7 +21,7 @@ with scripts/gen-third-party-licenses.mjs after dependency changes.
 - (MIT OR GPL-3.0-or-later): 1
 - 0BSD: 1
 
-Total third-party packages: 372
+Total third-party packages: 371
 
 ## Packages
 
@@ -495,7 +495,7 @@ Total third-party packages: 372
 - License: MIT
 - Source: https://github.com/nodable/val-parsers
 
-### @oxc-project/types 0.155.0
+### @oxc-project/types 0.156.0
 - License: MIT
 - Source: https://github.com/oxc-project/oxc
 
@@ -503,7 +503,7 @@ Total third-party packages: 372
 - License: MIT
 - Source: https://github.com/remix-run/remix
 
-### @rolldown/binding-linux-x64-gnu 1.2.15
+### @rolldown/binding-linux-x64-gnu 1.2.19
 - License: MIT
 - Source: https://github.com/rolldown/rolldown
 
@@ -1279,7 +1279,7 @@ Total third-party packages: 372
 - License: MIT
 - Source: sindresorhus/redent
 
-### rolldown 1.2.15
+### rolldown 1.2.19
 - License: MIT
 - Source: https://github.com/rolldown/rolldown
 
@@ -1307,11 +1307,7 @@ Total third-party packages: 372
 - License: MIT
 - Source: https://github.com/facebook/react
 
-### semver 5.7.2
-- License: ISC
-- Source: https://github.com/npm/node-semver
-
-### semver 7.8.5
+### semver 5.7.3
 - License: ISC
 - Source: https://github.com/npm/node-semver
 
@@ -1443,7 +1439,7 @@ Total third-party packages: 372
 - License: MIT
 - Source: https://github.com/uuidjs/uuid
 
-### vite 8.3.5
+### vite 8.3.8
 - License: MIT
 - Source: https://github.com/vitejs/vite
 

@@ -25,6 +25,7 @@ import {
 } from '../shared/rate-limits.js';
 import { getConfiguredMemoryMb, recordSelfCost } from '../shared/self-cost.js';
 import { recordActivity } from '../shared/activity.js';
+import { isClosedPeriod } from '../shared/period.js';
 import {
   Threshold,
   blockThreshold,
@@ -257,6 +258,34 @@ const stampEnforcementOnSpend = async (
   }
 };
 
+/** Undo our own stamp (never one another writer set since). */
+const unstampEnforcementOnSpend = async (row: SpendRow, policyArn: string): Promise<void> => {
+  await ddb
+    .send(
+      new UpdateCommand({
+        TableName: RUNNING_SPEND_TABLE,
+        Key: { principal: row.principal, sk: row.sk },
+        UpdateExpression: 'REMOVE enforcementPolicyArn, enforcementReason, enforcementMetric',
+        ConditionExpression: 'enforcementPolicyArn = :a',
+        ExpressionAttributeValues: { ':a': policyArn },
+      }),
+    )
+    .catch((err) => {
+      if ((err as { name?: string }).name !== 'ConditionalCheckFailedException') throw err;
+    });
+};
+
+const skipClosedPeriod = (row: SpendRow, target: string, policyArn?: string): void => {
+  metrics.addMetric('EnforcementSkippedClosedPeriod', MetricUnit.Count, 1);
+  logger.info('Breach in a closed period — skipping deny attach', {
+    principal: row.principal,
+    target,
+    period: row.period,
+    spendUsd: row.spendUsd,
+    ...(policyArn ? { policyArn } : {}),
+  });
+};
+
 /**
  * BBG-RATELIMITS — read the per-minute rate-counter buckets covering
  * `windowSeconds` and return the summed (requestCount, tokenCount).
@@ -374,6 +403,18 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
     }
     if (row.enforcementPolicyArn) return;
 
+    // Only enforce a period that is still open. Late usage is charged to the
+    // period of its own event time, which may have ended already, and the
+    // rollover's own stamp clear arrives here as a MODIFY record. The
+    // scheduled rollover only releases the period that just ended and never
+    // revisits it, and the deny has no time condition, so a deny attached
+    // now for a closed period would block the principal with nothing left
+    // to release it.
+    if (isClosedPeriod(row.period)) {
+      skipClosedPeriod(row, budget.target);
+      return;
+    }
+
     // ENF-2 kill-switch: an operator has paused enforcement (e.g. a
     // metering bug is over-denying org-wide). We've confirmed a breach
     // that WOULD attach a deny, but skip it — no policy is created or
@@ -475,10 +516,28 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
       : blockTh
       ? { value: row.spendUsd, limit: budget.limitUsd }
       : undefined;
+    // Check again: the period can close while the policy is created, and the
+    // rollover for it may already have queried, so a stamp written now would
+    // never be released. The policy just ensured stays unattached.
+    if (isClosedPeriod(row.period)) {
+      skipClosedPeriod(row, budget.target, policyArn);
+      return;
+    }
     const stamped = await stampEnforcementOnSpend(row, policyArn, reason, metricSnapshot);
     if (!stamped) {
       // Another invocation already wrote a policy ARN; skip the attach to
       // avoid duplicate work.
+      return;
+    }
+    // And once more after the stamp landed, for a boundary that passed during
+    // the write: take our stamp back (only if it is still ours) and do not
+    // attach. Notify may already have mailed about the stamp.
+    // shortcut: a stamp that lands just BEFORE the boundary can still be
+    // missed by the rollover's byPeriod query (GSI lag); closing that needs a
+    // delayed second rollover pass.
+    if (isClosedPeriod(row.period)) {
+      await unstampEnforcementOnSpend(row, policyArn);
+      skipClosedPeriod(row, budget.target, policyArn);
       return;
     }
 
@@ -532,6 +591,32 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
   }
 };
 
+/**
+ * Spend-row attributes written by enforcement's stamp, the two release paths
+ * (POST /admin/budget/release, period-rollover) and notify. None of them is
+ * usage. Every metering write sets `lastUpdated` (and adds spend), so a
+ * stream record that changes only these attributes carries no new usage.
+ */
+const BOOKKEEPING_ATTRS = new Set([
+  'enforcementPolicyArn',
+  'enforcementReason',
+  'enforcementMetric',
+  'lastNotifiedThreshold',
+]);
+
+/** True when the write changed nothing outside BOOKKEEPING_ATTRS. */
+const changesOnlyBookkeeping = (
+  oldImage: Record<string, unknown>,
+  newImage: Record<string, unknown>,
+): boolean => {
+  for (const key of new Set([...Object.keys(oldImage), ...Object.keys(newImage)])) {
+    if (BOOKKEEPING_ATTRS.has(key)) continue;
+    // Raw stream AttributeValues; a mismatch only means "evaluate" (fails closed).
+    if (JSON.stringify(oldImage[key]) !== JSON.stringify(newImage[key])) return false;
+  }
+  return true;
+};
+
 export const handler = async (event: DynamoDBStreamEvent): Promise<{ processed: number }> => {
   const startedAt = Date.now();
   let processed = 0;
@@ -551,6 +636,17 @@ export const handler = async (event: DynamoDBStreamEvent): Promise<{ processed: 
     try {
       const row = unmarshall(newImage as Record<string, never>) as SpendRow;
       if (typeof row.spendUsd !== 'number') continue;
+      const oldImage = record.dynamodb?.OldImage;
+      if (oldImage && changesOnlyBookkeeping(oldImage, newImage)) {
+        // No new usage: a release, a stamp or a notify write. Re-evaluating
+        // it would re-attach a deny that was just lifted; the next metered
+        // request on this row is evaluated as usual.
+        logger.info('Bookkeeping-only write (release, stamp or notify) — not re-enforcing', {
+          principal: row.principal,
+          period: row.period,
+        });
+        continue;
+      }
       await evaluateAndEnforce(row);
       ddbReads += 2; // exact + wildcard budget lookup
       processed++;

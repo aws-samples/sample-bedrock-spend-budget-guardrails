@@ -1,4 +1,8 @@
-import { IAMClient } from '@aws-sdk/client-iam';
+import {
+  IAMClient,
+  ListEntitiesForPolicyCommand,
+  type ListEntitiesForPolicyCommandOutput,
+} from '@aws-sdk/client-iam';
 import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts';
 
 /**
@@ -98,4 +102,32 @@ export const accountFromPrincipal = (principal: string): string | undefined => {
 export const accountFromPolicyArn = (policyArn: string): string => {
   const match = /arn:aws:iam::(\d+):/.exec(policyArn);
   return match ? match[1] : (process.env.AWS_ACCOUNT_ID ?? '');
+};
+
+/**
+ * ListEntitiesForPolicy, or `undefined` when the policy does not exist (an
+ * earlier release or rollover deleted it but stopped before clearing the
+ * spend row's stamp). IAM is eventually consistent, so a policy created a
+ * moment ago can briefly read as missing: NoSuchEntity is believed only when
+ * it repeats after each wait in `confirmDelaysMs` (3 s in all by default).
+ * Any other error is thrown.
+ * shortcut: IAM documents no consistency bound, so a read lagging past 3 s,
+ * or a same-name deny re-created during the wait and still unseen, is taken
+ * as gone and its stamp cleared. Upgrade to a per-stamp token if that shows
+ * up (stamps carry no unique id today; deny names repeat per period).
+ */
+export const listPolicyEntitiesIfExists = async (
+  iam: IAMClient,
+  policyArn: string,
+  confirmDelaysMs: readonly number[] = [1000, 2000],
+): Promise<ListEntitiesForPolicyCommandOutput | undefined> => {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await iam.send(new ListEntitiesForPolicyCommand({ PolicyArn: policyArn }));
+    } catch (err) {
+      if ((err as { name?: string }).name !== 'NoSuchEntityException') throw err;
+      if (attempt >= confirmDelaysMs.length) return undefined;
+      await new Promise((resolve) => setTimeout(resolve, confirmDelaysMs[attempt]));
+    }
+  }
 };

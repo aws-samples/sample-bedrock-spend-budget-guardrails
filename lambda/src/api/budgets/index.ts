@@ -11,13 +11,13 @@ import {
   DeletePolicyVersionCommand,
   DetachRolePolicyCommand,
   DetachUserPolicyCommand,
-  ListEntitiesForPolicyCommand,
   ListPolicyVersionsCommand,
 } from '@aws-sdk/client-iam';
 import {
   accountFromPolicyArn,
   accountFromPrincipal,
   iamForAccount,
+  listPolicyEntitiesIfExists,
 } from '../../shared/iam-cross-account.js';
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { ddb } from '../../shared/ddb.js';
@@ -40,7 +40,7 @@ import {
   ThresholdValidationError,
   validateThresholds,
 } from '../../shared/thresholds.js';
-import { Window, WINDOWS } from '../../shared/period.js';
+import { Window, WINDOWS, isClosedPeriod } from '../../shared/period.js';
 import {
   DEFAULTS_PRINCIPAL,
   DEFAULTS_TARGET,
@@ -649,9 +649,9 @@ export const handler = async (
   }
 
   if (route === 'POST /admin/budget/release') {
-    // Manually detach + delete the bbg-deny-* policy currently enforcing this
+    // Manually detach + delete every bbg-deny-* policy recorded for this
     // budget. Used by admins to lift a deny without waiting for the period
-    // rollover. Clears enforcementPolicyArn on the matching spend row so
+    // rollover. Clears enforcementPolicyArn on each matching spend row so
     // future enforcement can re-attach if spend climbs again.
     if (!requireAdmin(event)) return json(403, { error: 'Forbidden' });
     const scope = callerScope(event);
@@ -665,110 +665,145 @@ export const handler = async (
       if (denied) return denied;
     }
 
-    // Find the spend row that has enforcementPolicyArn set for this budget.
+    // Collect EVERY spend row with enforcementPolicyArn set for this budget.
+    // Usually that is one row, the current period's. A closed period's row
+    // keeps its stamp when its rollover could not detach the deny, and that
+    // deny has no time condition, so it blocks too: releasing only one row
+    // would report success while another deny stays attached.
     // Read every page: DynamoDB stops a page after 1 MB, before the filter.
-    let row: Record<string, unknown> | undefined;
-    let cursor: Record<string, unknown> | undefined;
-    do {
-      const page = await ddb.send(
-        new QueryCommand({
-          TableName: RUNNING_SPEND_TABLE,
-          KeyConditionExpression: 'principal = :p',
-          FilterExpression: 'target = :t AND attribute_exists(enforcementPolicyArn)',
-          ExpressionAttributeValues: { ':p': principal, ':t': target },
-          ExclusiveStartKey: cursor,
-        }),
-      );
-      row = page.Items?.[0];
-      cursor = page.LastEvaluatedKey as Record<string, unknown> | undefined;
-    } while (!row && cursor);
-    if (!row?.enforcementPolicyArn) {
+    const findStampedRows = async (): Promise<Record<string, unknown>[]> => {
+      const found: Record<string, unknown>[] = [];
+      let cursor: Record<string, unknown> | undefined;
+      do {
+        const page = await ddb.send(
+          new QueryCommand({
+            TableName: RUNNING_SPEND_TABLE,
+            KeyConditionExpression: 'principal = :p',
+            FilterExpression: 'target = :t AND attribute_exists(enforcementPolicyArn)',
+            ExpressionAttributeValues: { ':p': principal, ':t': target },
+            ExclusiveStartKey: cursor,
+          }),
+        );
+        found.push(...(page.Items ?? []));
+        cursor = page.LastEvaluatedKey as Record<string, unknown> | undefined;
+      } while (cursor);
+      return found;
+    };
+    const stamped = await findStampedRows();
+    if (stamped.length === 0) {
       return json(200, { released: false, reason: 'No active enforcement found' });
     }
 
-    const policyArn = row.enforcementPolicyArn as string;
-    const policyAccount = accountFromPolicyArn(policyArn);
-    // route to the policy's home account for cross-account
-    // enforcement policies.
-    const iam = await iamForAccount(policyAccount);
-    logger.info('release: iam client ready', { policyArn, policyAccount });
-    try {
-      const ents = await iam.send(new ListEntitiesForPolicyCommand({ PolicyArn: policyArn }));
-      logger.info('release: listed entities', {
-        users: (ents.PolicyUsers ?? []).map((u) => u.UserName),
-        roles: (ents.PolicyRoles ?? []).map((r) => r.RoleName),
-      });
-      for (const u of ents.PolicyUsers ?? []) {
-        if (u.UserName) {
-          await iam.send(new DetachUserPolicyCommand({ UserName: u.UserName, PolicyArn: policyArn }));
-          logger.info('release: detached user', { user: u.UserName });
+    const released: { policyArn: string; period: string }[] = [];
+    let reEnforced = false;
+    for (const row of stamped) {
+      const policyArn = row.enforcementPolicyArn as string;
+      const policyAccount = accountFromPolicyArn(policyArn);
+      // route to the policy's home account for cross-account
+      // enforcement policies.
+      const iam = await iamForAccount(policyAccount);
+      logger.info('release: iam client ready', { policyArn, policyAccount });
+      try {
+        // undefined: the policy itself is gone (an earlier release or rollover
+        // deleted it and stopped before clearing the stamp), so nothing can be
+        // attached and only the stamp is left to clear.
+        const ents = await listPolicyEntitiesIfExists(iam, policyArn);
+        if (!ents) {
+          logger.info('release: policy already deleted — clearing the stamp', { policyArn });
+        } else {
+          logger.info('release: listed entities', {
+            users: (ents.PolicyUsers ?? []).map((u) => u.UserName),
+            roles: (ents.PolicyRoles ?? []).map((r) => r.RoleName),
+          });
+          for (const u of ents.PolicyUsers ?? []) {
+            if (u.UserName) {
+              await iam.send(new DetachUserPolicyCommand({ UserName: u.UserName, PolicyArn: policyArn }));
+              logger.info('release: detached user', { user: u.UserName });
+            }
+          }
+          for (const r of ents.PolicyRoles ?? []) {
+            if (r.RoleName) {
+              await iam.send(new DetachRolePolicyCommand({ RoleName: r.RoleName, PolicyArn: policyArn }));
+              logger.info('release: detached role', { role: r.RoleName });
+            }
+          }
+          const versions = await iam.send(new ListPolicyVersionsCommand({ PolicyArn: policyArn }));
+          for (const v of versions.Versions ?? []) {
+            if (v.IsDefaultVersion || !v.VersionId) continue;
+            await iam
+              .send(new DeletePolicyVersionCommand({ PolicyArn: policyArn, VersionId: v.VersionId }))
+              .catch(() => undefined);
+          }
+          // NoSuchEntity here: a concurrent release or rollover deleted it first.
+          await iam.send(new DeletePolicyCommand({ PolicyArn: policyArn })).catch((err) => {
+            if ((err as { name?: string }).name !== 'NoSuchEntityException') throw err;
+          });
+          logger.info('release: deleted policy', { policyArn });
         }
+      } catch (err) {
+        logger.error('Failed to release deny policy', { policyArn, err: (err as Error).message });
+        return json(500, { error: 'Failed to release deny policy', detail: (err as Error).message });
       }
-      for (const r of ents.PolicyRoles ?? []) {
-        if (r.RoleName) {
-          await iam.send(new DetachRolePolicyCommand({ RoleName: r.RoleName, PolicyArn: policyArn }));
-          logger.info('release: detached role', { role: r.RoleName });
-        }
-      }
-      const versions = await iam.send(new ListPolicyVersionsCommand({ PolicyArn: policyArn }));
-      for (const v of versions.Versions ?? []) {
-        if (v.IsDefaultVersion || !v.VersionId) continue;
-        await iam
-          .send(new DeletePolicyVersionCommand({ PolicyArn: policyArn, VersionId: v.VersionId }))
-          .catch(() => undefined);
-      }
-      await iam.send(new DeletePolicyCommand({ PolicyArn: policyArn }));
-      logger.info('release: deleted policy', { policyArn });
-    } catch (err) {
-      logger.error('Failed to release deny policy', { policyArn, err: (err as Error).message });
-      return json(500, { error: 'Failed to release deny policy', detail: (err as Error).message });
-    }
 
-    // N1 release-latch: only clear the stamp if it STILL points at the ARN we
-    // just released. If a concurrent enforcement re-stamped a fresh ARN (and
-    // attached a new deny) between our Scan above and this write, the
-    // ConditionExpression fails and we leave the new stamp in place rather than
-    // wiping an active deny and leaving the principal blocked with no record.
-    const cleared = await ddb
-      .send(
-        new UpdateCommand({
-          TableName: RUNNING_SPEND_TABLE,
-          Key: { principal: row.principal, sk: row.sk },
-          UpdateExpression: 'REMOVE enforcementPolicyArn',
-          ConditionExpression: 'enforcementPolicyArn = :arn',
-          ExpressionAttributeValues: { ':arn': policyArn },
-        }),
-      )
-      .then(() => true)
-      .catch((err) => {
-        if ((err as { name?: string }).name === 'ConditionalCheckFailedException') return false;
-        throw err;
+      // N1 release-latch: only clear the stamp if it STILL points at the ARN we
+      // just released. If a concurrent enforcement re-stamped a fresh ARN (and
+      // attached a new deny) between our Query above and this write, the
+      // ConditionExpression fails and we leave the new stamp in place rather than
+      // wiping an active deny and leaving the principal blocked with no record.
+      const cleared = await ddb
+        .send(
+          new UpdateCommand({
+            TableName: RUNNING_SPEND_TABLE,
+            Key: { principal: row.principal, sk: row.sk },
+            UpdateExpression: 'REMOVE enforcementPolicyArn',
+            ConditionExpression: 'enforcementPolicyArn = :arn',
+            ExpressionAttributeValues: { ':arn': policyArn },
+          }),
+        )
+        .then(() => true)
+        .catch((err) => {
+          if ((err as { name?: string }).name === 'ConditionalCheckFailedException') return false;
+          throw err;
+        });
+      if (!cleared) {
+        logger.info('release: stamp changed since query — re-enforcement left in place', {
+          principal: row.principal,
+          sk: row.sk,
+        });
+        reEnforced = true;
+        continue;
+      }
+      released.push({ policyArn, period: String(row.period ?? '') });
+      emitAudit(callerIdentity(event), scope, {
+        action: 'budgets.release',
+        targetAccountId: targetAccount || policyAccount || '*',
+        detail: { principal, target, policyArn },
       });
-    if (!cleared) {
-      logger.info('release: stamp changed since scan — re-enforcement left in place', {
-        principal: row.principal,
-        sk: row.sk,
+      await recordActivity({
+        principal,
+        type: 'enforcement.released',
+        summary: `Enforcement manually released for ${target}`,
+        detail: { target, policyArn },
+        actor: callerIdentity(event),
       });
+    }
+    // A deny applied while this ran (spend climbed again, or a new period
+    // started) is still in place, so the principal is still blocked.
+    if (!reEnforced && (await findStampedRows()).length > 0) {
+      logger.info('release: a deny was applied during the release — left in place', { principal, target });
+      reEnforced = true;
+    }
+    metrics.publishStoredMetrics();
+    // Name the current period's deny when it was one of those released.
+    const shown = released.find((r) => !isClosedPeriod(r.period)) ?? released.at(-1);
+    if (reEnforced) {
       return json(200, {
         released: false,
         reason: 'Enforcement was re-applied concurrently; released policy detached but a newer deny is active',
-        policyArn,
+        policyArn: shown?.policyArn ?? (stamped[0].enforcementPolicyArn as string),
       });
     }
-    emitAudit(callerIdentity(event), scope, {
-      action: 'budgets.release',
-      targetAccountId: targetAccount || policyAccount || '*',
-      detail: { principal, target, policyArn },
-    });
-    await recordActivity({
-      principal,
-      type: 'enforcement.released',
-      summary: `Enforcement manually released for ${target}`,
-      detail: { target, policyArn },
-      actor: callerIdentity(event),
-    });
-    metrics.publishStoredMetrics();
-    return json(200, { released: true, policyArn });
+    return json(200, { released: true, policyArn: shown?.policyArn });
   }
 
   if (route === 'POST /admin/budgets:apply') {

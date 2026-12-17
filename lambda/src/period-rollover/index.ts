@@ -3,12 +3,15 @@ import {
   DeletePolicyVersionCommand,
   DetachRolePolicyCommand,
   DetachUserPolicyCommand,
-  ListEntitiesForPolicyCommand,
   ListPolicyVersionsCommand,
 } from '@aws-sdk/client-iam';
 import { QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { ddb } from '../shared/ddb.js';
-import { accountFromPolicyArn, iamForAccount } from '../shared/iam-cross-account.js';
+import {
+  accountFromPolicyArn,
+  iamForAccount,
+  listPolicyEntitiesIfExists,
+} from '../shared/iam-cross-account.js';
 import { Window, previousPeriodFor } from '../shared/period.js';
 import { logger, metrics, MetricUnit } from '../shared/powertools.js';
 import { recordActivity } from '../shared/activity.js';
@@ -55,6 +58,9 @@ const retryIam = async <T>(label: string, fn: () => Promise<T>): Promise<T> => {
   }
   throw lastErr;
 };
+
+const isNoSuchEntity = (err: unknown): boolean =>
+  (err as { name?: string }).name === 'NoSuchEntityException';
 
 const emitDetachFailure = (principal: string, err: Error): void => {
   logger.warn('detach failed after retries', { principal, err: err.message });
@@ -105,7 +111,11 @@ const detachAndDelete = async (policyArn: string): Promise<boolean> => {
   // 1. Detach from every entity that currently has it attached. A failure on
   //    one principal must not stop the rest — we emit a metric and continue,
   //    but a single failure means the deny is NOT fully removed.
-  const entities = await iam.send(new ListEntitiesForPolicyCommand({ PolicyArn: policyArn }));
+  //    A policy that no longer exists (a prior run deleted it but died before
+  //    clearing the stamp) has nothing attached, so the deny is removed and
+  //    the caller may clear the stamp.
+  const entities = await listPolicyEntitiesIfExists(iam, policyArn);
+  if (!entities) return true;
   for (const u of entities.PolicyUsers ?? []) {
     if (!u.UserName) continue;
     try {
@@ -149,6 +159,8 @@ const detachAndDelete = async (policyArn: string): Promise<boolean> => {
       iam.send(new DeletePolicyCommand({ PolicyArn: policyArn })),
     );
   } catch (err) {
+    // Deleted in the meantime (a concurrent admin release): the deny is gone.
+    if (isNoSuchEntity(err)) return true;
     emitDeleteFailure(policyArn, err as Error);
     return false;
   }

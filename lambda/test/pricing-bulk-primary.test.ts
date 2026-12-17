@@ -10,6 +10,9 @@ let includeOctoberSkus = false;
 const capturedAstra62Skus = JSON.parse(readFileSync(new URL('./fixtures/pricing/gpt-62-astra-use1.json', import.meta.url), 'utf8'));
 const capturedHaiku55Skus = JSON.parse(readFileSync(new URL('./fixtures/pricing/haiku-55-long-context-use1.json', import.meta.url), 'utf8'));
 let includeNovemberSkus = false;
+// Live us-east-1 Price List SKUs captured 2026-12-17 (public price data).
+const capturedErgoSkus = JSON.parse(readFileSync(new URL('./fixtures/pricing/ergo-10-use1.json', import.meta.url), 'utf8'));
+let includeDecemberSkus = false;
 let reverseOctoberSkus = false;
 let omitLongContextCacheRead = false;
 
@@ -137,7 +140,8 @@ vi.mock('../src/pricing-refresher/bulk-offer.js', async (importOriginal) => {
       if (omitLongContextCacheRead) astra = astra.filter((s: { product: { attributes: { usagetype: string } } }) =>
         !s.product.attributes.usagetype.includes('cache_read_tokens_long_ctx_global_standard'));
       if (serviceCode === 'AmazonBedrock') return [...AB_SKUS, ...capturedGrokSkus, ...capturedReelSkus,
-        ...(includeOctoberSkus ? capturedSonicSkus : [])];
+        ...(includeOctoberSkus ? capturedSonicSkus : []),
+        ...(includeDecemberSkus ? capturedErgoSkus : [])];
       if (serviceCode === 'AmazonBedrockFoundationModels') return [...FM_SKUS, ...capturedLumaSkus,
         ...(includeOctoberSkus ? astra : []),
         ...(includeNovemberSkus ? [...capturedAstra62Skus, ...capturedHaiku55Skus] : [])];
@@ -181,6 +185,7 @@ describe('pricing-refresher — bulk-primary contract', () => {
   beforeEach(() => {
     includeOctoberSkus = false;
     includeNovemberSkus = false;
+    includeDecemberSkus = false;
     reverseOctoberSkus = false;
     omitLongContextCacheRead = false;
     pricingSendMock.mockReset();
@@ -268,6 +273,28 @@ describe('pricing-refresher — bulk-primary contract', () => {
     const { computeCost } = await import('../src/shared/pricing.js');
     expect(computeCost(row, 'us-east-1', { inputTokens: 100000 }, 0, 'global').spendUsd).toBeCloseTo(0.01, 8);
     expect(computeCost(row, 'us-east-1', { inputTokens: 100001 }, 0, 'global').spendUsd).toBe(0.050001); // microdollars
+  });
+
+  it('prices Amazon Ergo 1.0, whose Price List model name adds the provider', async () => {
+    includeDecemberSkus = true;
+    bedrockSendMock.mockResolvedValue({ modelSummaries: [
+      { modelId: 'amazon.ergo-1.0', modelName: 'Ergo 1.0', providerName: 'Amazon' },
+    ] });
+    const out = await (await importHandler())();
+    const row = ddbSendMock.mock.calls.find(([c]) =>
+      c._kind === 'PutCommand' && c.input.Item.model === 'amazon.ergo-1.0')![0].input.Item;
+    expect(row.source).toBe('pricing-api');
+    // In-Region/Geo standard rates; the cheaper Global SKUs must not displace them.
+    expect(row.dimensions.inputTokens.pricePerUnit).toBe(0.0011);
+    expect(row.dimensions.outputTokens.pricePerUnit).toBe(0.0033);
+    expect(row.dimensions.cacheReadTokens.pricePerUnit).toBe(0.000033);
+    expect(row.dimensions.cacheWriteTokens.pricePerUnit).toBe(0.001375);
+    // Global routing bills the model card rate ($1.00 / $3.00 per 1M tokens).
+    expect(row.routingDimensions.global.inputTokens.pricePerUnit).toBe(0.001);
+    expect(row.routingDimensions.global.outputTokens.pricePerUnit).toBe(0.003);
+    // Priced from the bulk file, not the Query fallback, and no gap remains.
+    expect(captured().filter((m) => m.name === 'PricingQueryFallbackUsed')).toHaveLength(0);
+    expect(out.gaps).toEqual([]);
   });
 
   it('accepts the actual lowercase token unit from Nova 2.5 Sonic SKUs', async () => {

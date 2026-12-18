@@ -8,6 +8,54 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-18
+
+A minor release: it adds a metric and an alarm, and new attributes on `RunningSpend` rows, alongside bug fixes in rate limiting, default budgets and notify email. No configuration or operator action is needed to upgrade. The behaviour an operator will notice is listed under Changed and Known limits.
+
+### Added
+
+- New metric `RateLimitReadFailed`: enforcement could not read a principal's `RateCounters` buckets and checked the budget's dollar limit only.
+- New alarm `<stage>-bbg-notify-dlq-not-empty`. The notify stream mapping now sends a batch it skips after its retries to `<stage>-bbg-notify-dlq`, so a batch whose threshold or enforcement emails were never sent is recorded and alarmed instead of dropped.
+
+### Changed
+
+- The meter now fails its invocation when it cannot read the principal's budget (the exact target or its `<dimension>#*` wildcard), instead of treating the failed read as "no budget" for 5 minutes. Lambda retries the invocation, and the spend is not lost. Expect Lambda `Errors` on the meter while the `Budgets` table is throttled.
+- The meter no longer caches a failed read of the default-budget row, and it fails the invocation instead, so Lambda's retry reads the row again and books the request to the default budget's window.
+- Each request's rate-bucket increment is now written once all of the request's spend rows are booked, as a DynamoDB transaction with its own `MeterDedup` marker (`rate|<requestId>`, kept for 1 hour), so a retried event adds the request to `RateCounters` at most once. A failed bucket write, including a transaction that keeps losing to concurrent writes on the same bucket, now fails the meter invocation for a retry instead of being logged and skipped; the request's spend rows (model, profile, identity lens) are booked first, and the `PendingMeter` step of that path (park, delete or keep) is done first. The increment now writes two items in a transaction (the bucket and its marker), about four times the write units of the plain increment before. A request whose bucket was written by an earlier version can be counted once more if it is replayed during the upgrade.
+- notify now claims a threshold on the spend row (`lastNotifiedThreshold`) before it sends that threshold's email, after it has looked up the recipient. If handling the record fails after the claim, notify gives the claim back to the value it replaced, so the row's next spend update tries the email again. An email SES rejects for good keeps its claim and is not retried. A Lambda timeout or crash between the claim and the send loses that threshold's email.
+- notify now skips a stream record that changes only its own attributes (`lastNotifiedThreshold`, `enforcementNotifiedTo`, `enforcementNotifiedSeq`), so its writes never trigger it again.
+- notify now fails its invocation, after handling the rest of the batch, when handling a stamp record fails: an enforcement email that could not be sent for a reason a retry can fix (throttling, a server error), or a Cognito or DynamoDB error. The stream mapping retries the batch (splitting it on error), then sends it to the notify dead-letter queue. A redelivery sends only to the recipients not yet reached, and nothing for a stamp a later stamp of the same row has already announced. A stamp whose deny is no longer on the row when notify reads it (released by an admin, the rollover or enforcement, on the first delivery or a redelivery) is not announced, so an admin release within the stream lag also sends no admin-watch copy. A recipient SES rejects for good (`MessageRejected` and similar) is logged and counted in `NotifyError`, not retried.
+- `RunningSpend` rows gain two notify attributes. `enforcementNotifiedTo` records each enforcement email sent for a stamp as `<stream sequence number>|<recipient hash>`; the hash is the first 16 hex characters of the SHA-256 of the lowercased address, so no email address is stored on the row. Once every copy has gone, notify removes that stamp's entries and sets `enforcementNotifiedSeq` to the stamp's stream sequence number. Both attributes are new; rows written by earlier versions have neither, and no reader other than notify uses them. Enforcement treats a write that changes only these attributes as bookkeeping and does not re-evaluate it.
+- notify no longer reads the `Budgets` table for a metered write on a row that is already denied; it has nothing to send for it.
+- notify no longer records a `threshold.warning` timeline entry for the record that stamps a deny; enforcement records `enforcement.applied` for it.
+
+### Fixed
+
+- An invocation through an inference profile is now counted once in the principal's rate bucket. Before, it was counted for both the `model#` and the `profile#` row, so an rpm or tpm deny came at half the configured rate.
+- A rate-only budget (`limitUsd` 0 with `rpm` or `tpm`) is no longer denied as a $0 dollar breach on its first metered request. It is denied only when the request or token count reaches its limit, and that deny is announced by email like any other rate-limit deny, also when the row has no priced spend (an unpriced model).
+- A failed `RateCounters` read no longer skips the dollar-limit check for the record, or the check of the `<dimension>#*` wildcard budget. Before, the dollar deny failed open while the reads kept failing.
+- A `RateCounters` read that DynamoDB serves only in part is now completed by re-requesting the unprocessed buckets, with a short backoff, up to 4 reads; after that enforcement checks the dollar limit only and counts `RateLimitReadFailed`. Before, the window was under-counted and the rpm or tpm deny could be skipped.
+- A default budget with `rpm` or `tpm` is now rate-limited from the invocation that creates it. Before, the meter wrote no rate buckets for that principal for up to 5 minutes.
+- A failed read of a principal's `<dimension>#*` wildcard budget no longer creates a default deny budget next to it.
+- A `model#*` budget's rpm or tpm now counts requests to a model that also has its own dollar-only budget.
+- A failed `Budgets` read no longer turns off rate counting, or books spend to the monthly row instead of the budget's window, for 5 minutes.
+- A failed read of the default-budget row no longer leaves new principals without a default budget for 5 minutes, or books the request that hit it to the monthly row.
+- A retried meter event whose spend had already been committed now still writes its rate bucket.
+- Threshold emails are sent once when several stream records for the same spend row carry the same older image (in one batch or across batches). Before, each record could send the email again.
+- Spend rows covered only by a `<dimension>#*` wildcard budget with a dollar limit now get threshold and enforcement emails. Before, notify read only the exact-target budget and sent nothing. When both budgets have a dollar limit, the emails still cite the exact budget's limit, even when the wildcard fired the deny.
+- One recipient's failed enforcement email no longer stops the email to the other recipients (the blocked user, admin watchers, the ops fallback mailbox), and a failure a retry can fix is retried.
+- A retried notify batch no longer sends the "access blocked" email again to a recipient it already reached.
+- notify no longer announces a deny when the stamp's budget period had ended, or ended within the enforcement timeout (30 seconds, plus 1 second for the stream timestamp's rounding) of the stamp. Enforcement takes such a stamp back without attaching the deny, or the period rollover releases the deny moments later. The time is counted from when the stamp was written, so a stamp notify reads late is still announced.
+- notify no longer sends a threshold warning ("Once you reach 100%, BBG will automatically attach a deny policy") for a spend row that is already denied, for example by an rpm or tpm limit.
+
+### Known limits
+
+- A deny that is released (by an admin, the period rollover or enforcement) before notify reads its stamp is not announced to anyone, admin watchers included, because the deny is no longer attached.
+- A request can go uncounted in its rate bucket in one rare case: the meter keyed the spend from the invocation log without the role path (`GetRole` was denied), the bucket write failed, and the retry took the CloudTrail key, whose budget has no `rpm` or `tpm`. Its dollar spend is still booked.
+- When both an exact-target budget and a `<dimension>#*` wildcard budget have a dollar limit and the wildcard fires the deny, the emails cite the exact budget's limit.
+- A Lambda timeout or crash between notify's threshold claim and the send loses that threshold's email.
+- If the `RunningSpend` stream is disabled and re-enabled, remove `enforcementNotifiedSeq` from the current period's rows (see `docs/runbooks/notify.md`), or a new stamp on such a row may not be announced.
+
 ## [1.6.0] - 2026-12-17
 
 ### Changed
@@ -215,7 +263,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.7.0
 [1.6.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.6.0
 [1.5.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.5.0
 [1.4.10]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.4.10

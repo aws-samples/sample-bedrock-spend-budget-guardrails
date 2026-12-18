@@ -80,25 +80,44 @@ export const dedupKey = (rowPrincipal: string, sk: string, requestId: string): s
 export const primaryDedupKey = (target: string, requestId: string): string =>
   `primary|${target}|${requestId}`;
 
+/**
+ * Marker for a request's rate-bucket ADD, committed with it so a replay
+ * writes the bucket only if no earlier attempt did. Keyed by the request
+ * alone: a bucket has no target, so a request counts once whichever of its
+ * rows (model or profile, under either principal key) owns the increment.
+ * shortcut: a request whose bucket was written before this marker existed
+ * counts once more if it is replayed during the upgrade.
+ */
+export const rateDedupKey = (requestId: string): string => `rate|${requestId}`;
+
+/**
+ * A rate marker only has to outlive the buckets enforcement reads (the
+ * last RATE_COUNTER_TTL_SECONDS); a later replay lands in a bucket no rate
+ * window covers. An hour leaves room for clock skew.
+ */
+const RATE_DEDUP_TTL_SECONDS = 60 * 60;
+
 const cancellationCodes = (err: unknown): string[] =>
   ((err as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons ?? [])
     .map((reason) => reason.Code ?? 'None');
 
 /**
  * Applies `update` at most once for `dedupId`: the conditional marker Put and
- * the spend update commit together or not at all. Returns false when the
- * marker already exists (a replay). A cancellation caused only by another
- * transaction on the same row is retried; anything else is thrown.
+ * the update (a spend row or a rate bucket) commit together or not at all.
+ * Returns false when the marker already exists (a replay). A cancellation
+ * caused only by another transaction on the same row is retried; anything
+ * else is thrown.
  */
 export const commitOnce = async (
   dedupId: string,
   update: SpendUpdate,
   primaryDedupId?: string,
+  ttlSeconds = DEDUP_TTL_SECONDS,
 ): Promise<boolean> => {
   const marker = (id: string) => ({
     Put: {
       TableName: METER_DEDUP_TABLE,
-      Item: { id, ttl: Math.floor(Date.now() / 1000) + DEDUP_TTL_SECONDS },
+      Item: { id, ttl: Math.floor(Date.now() / 1000) + ttlSeconds },
       ConditionExpression: 'attribute_not_exists(id)',
     },
   });
@@ -161,6 +180,8 @@ interface BudgetMeta {
 
 /**
  * Cache for the defaults config row. Same TTL as the window cache.
+ * Only successful reads are cached; a failed read rejects and fails the
+ * invocation, so Lambda's retry reads it again.
  */
 let defaultsCache: { row?: DefaultsRow; exp: number } = { exp: 0 };
 
@@ -171,7 +192,7 @@ const fetchDefaults = async (): Promise<DefaultsRow | undefined> => {
       TableName: BUDGETS_TABLE,
       Key: { principal: DEFAULTS_PRINCIPAL, target: DEFAULTS_TARGET },
     }),
-  ).catch(() => undefined);
+  );
   const row = (r?.Item as DefaultsRow | undefined) ?? undefined;
   defaultsCache = { row, exp: Date.now() + WINDOW_CACHE_TTL_MS };
   return row;
@@ -227,9 +248,12 @@ const lookupBudgetMeta = async (principal: string, target: string): Promise<Budg
   const cached = budgetMetaCache.get(key);
   if (cached && cached.exp > Date.now()) return cached.meta;
   // Try exact-target then wildcard fallback (matches enforcement's lookup).
+  // Read errors propagate: a failed read must not be cached as "no budget",
+  // which would drop the rate-counter write and book spend to the wrong
+  // window for the cache TTL. The invocation fails and Lambda retries it.
   const exact = await ddb.send(
     new GetCommand({ TableName: BUDGETS_TABLE, Key: { principal, target } }),
-  ).catch(() => undefined);
+  );
   let window: Window = 'monthly';
   let rateLimited = false;
   let foundBudget = Boolean(exact?.Item);
@@ -237,15 +261,20 @@ const lookupBudgetMeta = async (principal: string, target: string): Promise<Budg
     if (isWindow(exact.Item.window)) window = exact.Item.window;
     if (hasRateLimits(exact.Item as RateLimitFields)) rateLimited = true;
   }
-  if (!exact?.Item) {
+  // Enforcement evaluates the wildcard's rpm/tpm even when an exact budget
+  // exists, so read it whenever the exact row alone doesn't make us meter.
+  if (!exact?.Item || !rateLimited) {
     const targetParts = target.split('#');
     const wildcard = `${targetParts[0]}#*`;
+    // A failed wildcard read must fail the invocation (Lambda retries it)
+    // rather than read as "no budget": the default Put below is conditioned
+    // on the exact key only and would land next to an existing wildcard.
     const wild = await ddb.send(
       new GetCommand({ TableName: BUDGETS_TABLE, Key: { principal, target: wildcard } }),
-    ).catch(() => undefined);
+    );
     if (wild?.Item) {
+      if (!foundBudget && isWindow(wild.Item.window)) window = wild.Item.window;
       foundBudget = true;
-      if (isWindow(wild.Item.window)) window = wild.Item.window;
       if (hasRateLimits(wild.Item as RateLimitFields)) rateLimited = true;
     }
   }
@@ -254,10 +283,15 @@ const lookupBudgetMeta = async (principal: string, target: string): Promise<Budg
   // budget for this principal × target so subsequent invocations have a
   // visible, enforceable budget on the books.
   if (!foundBudget) {
+    // A failed defaults read fails the invocation, like the reads above,
+    // and is not cached, so Lambda's retry reads it again.
     const defaults = await fetchDefaults();
     if (defaults?.enabled && defaults.limitUsd > 0) {
       await materializeDefaultBudget(principal, target, defaults);
       window = defaults.window ?? 'monthly';
+      // The materialized row carries the defaults' rpm/tpm, so meter it
+      // into the rate buckets from this invocation on.
+      if (hasRateLimits(defaults)) rateLimited = true;
     }
   }
   const meta: BudgetMeta = { window, rateLimited };
@@ -423,7 +457,8 @@ const upsertSpend = async (
   pricing: PricingRow | undefined,
   routing?: string,
   lens?: IdentityLens,
-): Promise<void> => {
+  rateCounted = false,
+): Promise<boolean> => {
   // apply the org's per-account custom pricing discount (if any).
   // Account is derived from the ROLE principal's ARN (the discount is
   // account-level; lens rows share the role's account). Non-ARN principals
@@ -443,6 +478,10 @@ const upsertSpend = async (
   // role principal (unchanged behaviour).
   const rowPrincipal = lens ? lens.lensPrincipal : principal;
   const meta = await lookupBudgetMeta(rowPrincipal, target);
+  // Rate buckets are keyed by (principal, bucket) with no target, so one
+  // event counts once: the first primary row whose budget is rate-limited
+  // owns the increment, and a later row of the same event skips it.
+  const ownsRateBucket = !lens && !rateCounted && meta.rateLimited;
   const window = meta.window;
   const period = periodFor(window, new Date(payload.eventTime));
   const sk = `period#${period}#target#${target}`;
@@ -567,41 +606,32 @@ const upsertSpend = async (
     // placeholder) was registered.
     ...(Object.keys(exprNames).length > 0 ? { ExpressionAttributeNames: exprNames } : {}),
   }, lens ? undefined : primaryDedupKey(target, payload.requestId));
-  // Already processed — idempotent retry.
-  if (!committed) return;
-  metrics.addMetric('MeterSpendCommitted', MetricUnit.Count, 1);
-  // One increment per committed primary invocation, not per profile/lens.
-  if (!lens && target.startsWith('model#') && !priced) {
-    metrics.addMetric('UnpricedInvocations', MetricUnit.Count, 1);
-    logger.warn('Invocation has unpriced dimensions', {
-      requestId: payload.requestId, modelId: payload.modelId, missingDimensions,
-    });
+  // Not committed: already processed — idempotent retry. The rate bucket
+  // below is still attempted, since the earlier attempt may have stopped
+  // between the commit and the bucket write; its own marker keeps it once.
+  if (committed) {
+    metrics.addMetric('MeterSpendCommitted', MetricUnit.Count, 1);
+    // One increment per committed primary invocation, not per profile/lens.
+    if (!lens && target.startsWith('model#') && !priced) {
+      metrics.addMetric('UnpricedInvocations', MetricUnit.Count, 1);
+      logger.warn('Invocation has unpriced dimensions', {
+        requestId: payload.requestId, modelId: payload.modelId, missingDimensions,
+      });
+    }
   }
 
-  // BBG-RATELIMITS — write a per-minute rate-counter bucket alongside
-  // the cumulative spend row. Skipped entirely when no budget for this
-  // principal × target has rpm/tpm set, keeping the existing zero-
-  // overhead claim for non-rate-limited deployments. Failure to write
-  // the bucket is logged but never throws — rate enforcement is
-  // additive to dollar enforcement, so a transient miss only causes a
-  // brief visibility gap, not a correctness issue.
+  // BBG-RATELIMITS — the request's per-minute rate-counter bucket is
+  // written by commitJoinedSpend once every spend row of the request is
+  // booked. Skipped entirely when no budget for this principal × target
+  // has rpm/tpm set, keeping the existing zero-overhead claim for
+  // non-rate-limited deployments.
   //
   // Rate buckets are keyed by the ROW principal, so a lens row would
   // write a SECOND bucket for the same event under the lens principal.
   // Rate limiting on identity-lens principals is out of scope (spec:
   // "Known gaps"), and double-writing would need dedup — so only the
-  // primary (non-lens) row touches the rate counters.
-  if (!lens && meta.rateLimited && RATE_COUNTERS_TABLE) {
-    try {
-      await upsertRateBucket(rowPrincipal, payload);
-    } catch (err) {
-      logger.warn('rate-bucket write failed', {
-        principal,
-        target,
-        err: (err as Error).message,
-      });
-    }
-  }
+  // primary (non-lens) row owns the rate counters.
+  return ownsRateBucket;
 };
 
 /**
@@ -610,7 +640,8 @@ const upsertSpend = async (
  * accumulated unconditionally — enforcement decides which (if any) to
  * compare against the budget's rpm/tpm. Per-event TTL refresh keeps
  * the bucket alive at least RATE_COUNTER_TTL_SECONDS past its last
- * activity.
+ * activity. The ADD commits with a `rateDedupKey` marker, so a replayed
+ * event adds the request at most once.
  */
 const upsertRateBucket = async (principal: string, payload: MeterPayload): Promise<void> => {
   if (!RATE_COUNTERS_TABLE) return;
@@ -624,8 +655,9 @@ const upsertRateBucket = async (principal: string, payload: MeterPayload): Promi
   // covers.
   const minuteFloor = Math.floor(eventDate.getTime() / 60_000) * 60;
   const ttl = minuteFloor + RATE_COUNTER_TTL_SECONDS;
-  await ddb.send(
-    new UpdateCommand({
+  const written = await commitOnce(
+    rateDedupKey(payload.requestId),
+    {
       TableName: RATE_COUNTERS_TABLE,
       Key: { principal, bucket },
       UpdateExpression: 'ADD requestCount :one, tokenCount :tok SET #ttl = if_not_exists(#ttl, :ttl)',
@@ -635,9 +667,11 @@ const upsertRateBucket = async (principal: string, payload: MeterPayload): Promi
         ':tok': tokens,
         ':ttl': ttl,
       },
-    }),
+    },
+    undefined,
+    RATE_DEDUP_TTL_SECONDS,
   );
-  metrics.addMetric('RateBucketWrites', MetricUnit.Count, 1);
+  if (written) metrics.addMetric('RateBucketWrites', MetricUnit.Count, 1);
 };
 
 const lookupPricing = async (modelId: string): Promise<PricingRow | undefined> => {
@@ -935,7 +969,8 @@ const processInvocation = async (log: BedrockInvocationLog): Promise<void> => {
 
   const identity = await lookupIdentity(log.requestId);
   if (identity) {
-    await commitJoinedSpend(identity, payload);
+    const rateError = await commitJoinedSpend(identity, payload);
+    if (rateError) throw rateError;
     return;
   }
 
@@ -951,11 +986,15 @@ const processInvocation = async (log: BedrockInvocationLog): Promise<void> => {
     // callers normalize to a best-effort sessionIssuer key (see its docstring)
     // — the CloudTrail path remains the accurate source for those.
     metrics.addMetric('MeterIdentityFromLog', MetricUnit.Count, 1);
-    await commitJoinedSpend({ principal: await principalFromLoggedArn(loggedArn) }, payload);
+    const rateError = await commitJoinedSpend(
+      { principal: await principalFromLoggedArn(loggedArn) },
+      payload,
+    );
     // The log carries no SSO user or sourceIdentity, so that commit wrote no
     // identity-lens rows. Park the payload, marked so a later join writes
     // only the lens rows, for the CloudTrail join to add them.
     await parkUntilJoined({ ...payload, primaryCommitted: true });
+    if (rateError) throw rateError;
     return;
   }
 
@@ -979,16 +1018,25 @@ const parkUntilJoined = async (payload: MeterPayload): Promise<void> => {
     if (!payload.primaryCommitted) metrics.addMetric('MeterUnjoined', MetricUnit.Count, 1);
     return;
   }
-  await commitJoinedSpend(late, payload);
+  const rateError = await commitJoinedSpend(late, payload);
   await ddb.send(
     new DeleteCommand({ TableName: PENDING_METER_TABLE, Key: { requestId: payload.requestId } }),
   );
+  if (rateError) throw rateError;
 };
 
+/**
+ * Books the request's spend rows, then its rate-bucket increment. Returns a
+ * failed bucket write (including a transaction that keeps losing to
+ * concurrent writes on the same bucket) instead of throwing it, so the
+ * caller finishes its own writes (the PendingMeter park or delete) before
+ * it fails the invocation for Lambda's retry. The retry is safe: the spend
+ * rows are guarded by their markers and the bucket by its own.
+ */
 const commitJoinedSpend = async (
   identity: MeterIdentity,
   payload: MeterPayload,
-): Promise<void> => {
+): Promise<Error | undefined> => {
   const { principal } = identity;
   const baseModelId = stripCrisPrefix(payload.modelId);
   // Routing mode (e.g. `global`) is extracted BEFORE the prefix is stripped:
@@ -1002,17 +1050,22 @@ const commitJoinedSpend = async (
   // Primary role-keyed rows (unchanged): a per-model row (always) and a
   // per-profile row (when an inference profile was used) so admins can
   // budget either dimension. A payload committed from the log's own ARN
-  // already has them, so a later join writes only the lens rows.
+  // already has them, so a later join writes only the lens rows. The
+  // profile row adds to the rate bucket only when the model row did not.
+  let ownsRateBucket = false;
   if (!payload.primaryCommitted) {
-    await upsertSpend(principal, modelTarget, payload, pricing, routing);
+    ownsRateBucket = await upsertSpend(principal, modelTarget, payload, pricing, routing);
     if (payload.inferenceProfileArn) {
-      await upsertSpend(
+      const profileOwns = await upsertSpend(
         principal,
         `profile#${payload.inferenceProfileArn}`,
         payload,
         pricing,
         routing,
+        undefined,
+        ownsRateBucket,
       );
+      ownsRateBucket ||= profileOwns;
     }
   }
 
@@ -1023,6 +1076,25 @@ const commitJoinedSpend = async (
   // profile isn't a use case.
   for (const lens of identityLensRows(identity)) {
     await upsertSpend(principal, modelTarget, payload, pricing, routing, lens);
+  }
+
+  // shortcut: ownership is decided from this attempt's principal key. If a
+  // failed bucket write is retried under the other key (the log ARN without
+  // the role path first, the CloudTrail key on the retry) and that key's
+  // budget has no rpm/tpm, the request is not counted. It needs a denied
+  // GetRole, a missed first join and a failed bucket write together; upgrade
+  // by carrying the primary row's key in the rate marker if it is seen.
+  if (!ownsRateBucket || !RATE_COUNTERS_TABLE) return undefined;
+  try {
+    await upsertRateBucket(principal, payload);
+    return undefined;
+  } catch (err) {
+    logger.warn('rate-bucket write failed', {
+      principal,
+      requestId: payload.requestId,
+      err: (err as Error).message,
+    });
+    return err as Error;
   }
 };
 
@@ -1145,7 +1217,11 @@ export const handler = async (
         // principal-only identity if the row is somehow gone (TTL race).
         const identity = (await lookupIdentity(requestId, true)) ?? { principal };
         ddbReads += 1; // identity re-lookup
-        await commitJoinedSpend(identity, payload);
+        // A failed rate-bucket write comes back after every spend row is
+        // booked; it fails the drain the same way, and the retry writes only
+        // the bucket.
+        const rateError = await commitJoinedSpend(identity, payload);
+        if (rateError) throw rateError;
         ddbReads += 1; // pricing lookup
         ddbWrites += (payload.inferenceProfileArn ? 2 : 1) * WRITES_PER_UPSERT;
         processed++;

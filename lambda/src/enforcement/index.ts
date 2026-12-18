@@ -6,6 +6,7 @@ import {
   GetPolicyCommand,
 } from '@aws-sdk/client-iam';
 import { BatchGetCommand, GetCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import type { BatchGetCommandOutput } from '@aws-sdk/lib-dynamodb';
 import type { DynamoDBStreamEvent } from 'aws-lambda';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
 import { ddb } from '../shared/ddb.js';
@@ -380,6 +381,9 @@ const skipClosedPeriod = (row: SpendRow, target: string, policyArn?: string): vo
   });
 };
 
+/** BatchGet calls sumRateBuckets makes before giving up on UnprocessedKeys. */
+const RATE_READ_ATTEMPTS = 4;
+
 /**
  * BBG-RATELIMITS — read the per-minute rate-counter buckets covering
  * `windowSeconds` and return the summed (requestCount, tokenCount).
@@ -395,22 +399,35 @@ const sumRateBuckets = async (
   if (!RATE_COUNTERS_TABLE) return { requestCount: 0, tokenCount: 0 };
   const buckets = bucketKeysForWindow(windowSeconds, now);
   // BatchGet caps at 100 keys; max we'd ever ask for is 16 (15min
-  // window + current). Single batch is fine.
-  const r = await ddb.send(
-    new BatchGetCommand({
-      RequestItems: {
-        [RATE_COUNTERS_TABLE]: {
-          Keys: buckets.map((bucket) => ({ principal, bucket })),
-        },
-      },
-    }),
-  );
-  const items = r.Responses?.[RATE_COUNTERS_TABLE] ?? [];
+  // window + current). Single batch is fine. A throttled read may serve
+  // only part of the keys and hand the rest back as UnprocessedKeys;
+  // re-request those, with a short backoff (140 ms in all, so a 25-record
+  // batch stays well inside the 30 s timeout), until every bucket has been
+  // read. After RATE_READ_ATTEMPTS the read throws, and the caller checks
+  // the dollar limit only.
+  let keys: Record<string, unknown>[] | undefined = buckets.map((bucket) => ({ principal, bucket }));
   let requestCount = 0;
   let tokenCount = 0;
-  for (const it of items) {
-    if (typeof it.requestCount === 'number') requestCount += it.requestCount;
-    if (typeof it.tokenCount === 'number') tokenCount += it.tokenCount;
+  for (let attempt = 0; keys && keys.length > 0; attempt++) {
+    if (attempt >= RATE_READ_ATTEMPTS) {
+      throw new Error(`RateCounters read left ${keys.length} bucket(s) unprocessed`);
+    }
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 20 * 2 ** Math.min(attempt - 1, 4)));
+    }
+    const r: BatchGetCommandOutput = await ddb.send(
+      new BatchGetCommand({
+        RequestItems: {
+          [RATE_COUNTERS_TABLE]: { Keys: keys },
+        },
+      }),
+    );
+    const items = r.Responses?.[RATE_COUNTERS_TABLE] ?? [];
+    for (const it of items) {
+      if (typeof it.requestCount === 'number') requestCount += it.requestCount;
+      if (typeof it.tokenCount === 'number') tokenCount += it.tokenCount;
+    }
+    keys = r.UnprocessedKeys?.[RATE_COUNTERS_TABLE]?.Keys;
   }
   return { requestCount, tokenCount };
 };
@@ -475,7 +492,18 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
     // stamped on the spend row.
     let rateBreach: Awaited<ReturnType<typeof evaluateRateLimits>> | undefined;
     if (hasRateLimits(budget as RateLimitFields)) {
-      rateBreach = await evaluateRateLimits(budget);
+      // The rate signal is additive: a failed RateCounters read (e.g. a
+      // throttled BatchGet) must not skip the USD check below, or that of
+      // the wildcard budget. The stream record is not redelivered.
+      rateBreach = await evaluateRateLimits(budget).catch((err: unknown) => {
+        metrics.addMetric('RateLimitReadFailed', MetricUnit.Count, 1);
+        logger.warn('Rate-limit read failed — evaluating the USD limit only', {
+          principal: row.principal,
+          target: budget.target,
+          err: (err as Error).message,
+        });
+        return undefined;
+      });
     }
 
     const thresholds = resolveThresholds(budget);
@@ -483,6 +511,9 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
 
     if (!rateBreach) {
       // No rate breach: fall through to the existing USD path.
+      // A rate-only budget (limitUsd 0 + rpm/tpm, accepted by
+      // POST /admin/budgets) has no USD limit to enforce.
+      if (budget.limitUsd <= 0 && hasRateLimits(budget as RateLimitFields)) continue;
       if (!blockTh) {
         // Pure alert-only budget (no block threshold). Track the breach for
         // visibility but don't attach a deny policy.
@@ -738,6 +769,8 @@ const BOOKKEEPING_ATTRS = new Set([
   'enforcementReason',
   'enforcementMetric',
   'lastNotifiedThreshold',
+  'enforcementNotifiedSeq',
+  'enforcementNotifiedTo',
 ]);
 
 /** True when the write changed nothing outside BOOKKEEPING_ATTRS. */

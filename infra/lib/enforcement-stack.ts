@@ -1,7 +1,7 @@
 import * as cdk from 'aws-cdk-lib';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
-import { DynamoEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
+import { DynamoEventSource, SqsDlq } from 'aws-cdk-lib/aws-lambda-event-sources';
 import * as scheduler from 'aws-cdk-lib/aws-scheduler';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import { Duration } from 'aws-cdk-lib';
@@ -56,11 +56,14 @@ export class EnforcementStack extends cdk.Stack {
     });
 
     const denyPolicyArnPattern = `arn:aws:iam::${this.account}:policy/bbg-deny-*`;
+    // notify reads it to know how long after a stamp enforcement may still
+    // take that stamp back.
+    const enforcementTimeout = Duration.seconds(30);
 
     this.enforcement = new BbgNodejsFunction(this, 'Enforcement', {
       functionName: `${stagePrefix}-bbg-enforcement`,
       handlerName: 'enforcement',
-      timeout: Duration.seconds(30),
+      timeout: enforcementTimeout,
       memorySize: 512,
       environment: {
         STAGE_PREFIX: stagePrefix,
@@ -277,6 +280,7 @@ export class EnforcementStack extends cdk.Stack {
         NOTIFY_OPS_FALLBACK_ADDRESS: notifyOpsFallback,
         APP_URL: appUrl ?? '',
         PRINCIPAL_ACTIVITY_TABLE: data.principalActivity.tableName,
+        ENFORCEMENT_TIMEOUT_SECONDS: String(enforcementTimeout.toSeconds()),
       },
       deadLetterQueue: notifyDlq,
     });
@@ -325,6 +329,11 @@ export class EnforcementStack extends cdk.Stack {
         maxBatchingWindow: Duration.seconds(2),
         retryAttempts: 3,
         bisectBatchOnError: true,
+        // A batch that still fails after its retries (an enforcement email
+        // that kept failing, or an invocation timeout or crash, where the
+        // handler's NotifyError catch never runs) is skipped by the mapping;
+        // record it on the notify DLQ instead of losing it.
+        onFailure: new SqsDlq(notifyDlq),
       }),
     );
   }

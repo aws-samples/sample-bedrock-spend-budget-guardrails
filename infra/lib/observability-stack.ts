@@ -443,14 +443,33 @@ export class ObservabilityStack extends cdk.Stack {
     // alerts topic (metering-stack.ts), giving uniform coverage across every
     // metered region instead of just the home region.
     //
-    // Notify DLQ: no `${stagePrefix}-bbg-notify-dlq` depth alarm either. The
-    // notify Lambda's deadLetterQueue (enforcement-stack.ts) is a Lambda
-    // *async-invoke* DLQ, but notify is only ever invoked by a DynamoDB stream
-    // event source (no async invoker + no ESM onFailure destination), so that
-    // queue can never receive a message — a depth alarm on it would be
-    // permanently OK (false assurance). Notify failures ARE observable via the
-    // NotifyError metric/alarm above (emitted from the notify handler's catch),
-    // which is the real signal.
+    // Notify DLQ: per-record notify failures are observable via the NotifyError
+    // metric/alarm above (emitted from the notify handler's catch). A whole
+    // batch the notify stream mapping skips after its retries (an enforcement
+    // email that kept failing, or an invocation timeout/crash, where that
+    // catch never runs and the buffered NotifyError is never flushed) lands on
+    // the notify DLQ via the mapping's onFailure destination
+    // (enforcement-stack.ts), so its depth is the signal for those.
+    // Notify lives in the home region, same as this stack, so the alarm can
+    // read the queue's AWS/SQS metric by its deterministic name.
+    alarms.push(
+      new cloudwatch.Alarm(this, 'NotifyDlqNotEmptyAlarm', {
+        alarmName: `${stagePrefix}-bbg-notify-dlq-not-empty`,
+        metric: new cloudwatch.Metric({
+          namespace: 'AWS/SQS',
+          metricName: 'ApproximateNumberOfMessagesVisible',
+          dimensionsMap: { QueueName: `${stagePrefix}-bbg-notify-dlq` },
+          statistic: 'Maximum',
+          period: cdk.Duration.minutes(5),
+        }),
+        threshold: 0,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription:
+          'The notify dead-letter queue has visible messages: the notify Lambda failed a RunningSpend stream batch through all its retries (an enforcement email that kept failing with a retryable error, or the 30 s timeout) and the batch was skipped, so some threshold/enforcement emails for those records were not sent. Each message names the skipped shard and sequence-number range, not the rows. Inspect notify logs and send any missed enforcement notice by hand; the stream records themselves expire after 24 hours. See docs/runbooks/notify.md.',
+      }),
+    );
 
     // MET-1 (B5): CUR-vs-meter drift in USD, alarmed only on stages that
     // actually meter the account's Bedrock traffic (`bbg:reconciliationAlarmStages`,

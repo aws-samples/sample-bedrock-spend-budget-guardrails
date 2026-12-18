@@ -3,6 +3,7 @@ import {
   DeletePolicyVersionCommand,
   DetachRolePolicyCommand,
   DetachUserPolicyCommand,
+  ListPoliciesCommand,
   ListPolicyVersionsCommand,
 } from '@aws-sdk/client-iam';
 import { GetCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
@@ -203,6 +204,38 @@ const withCurrentStamp = async (item: SpendRow): Promise<SpendRow> => {
   return arn ? { ...item, enforcementPolicyArn: arn } : item;
 };
 
+// The opt-in CUR + Budgets channel (budgets-action-sync) mirrors a deny
+// budget to an AWS Budget whose action attaches `bbg-deny-cur-<hash>-<month>`.
+// AWS Budgets attaches it by itself, so no spend row carries it as a stamp
+// and the loop below never sees it. Find the closed month's CUR denies by
+// name in this account (the sync creates them only here) and detach and
+// delete each, so none stays in force into the next month. Runs only where
+// that channel is deployed (BUDGETS_ACTION_ENABLED, set by app-stage) and
+// only for a monthly period, the one the policy names carry.
+const releaseClosedMonthCurDenies = async (period: string): Promise<void> => {
+  if (process.env.BUDGETS_ACTION_ENABLED !== 'true') return;
+  if (!/^\d{4}-\d{2}$/.test(period)) return;
+  const iam = await iamForAccount(process.env.AWS_ACCOUNT_ID ?? '');
+  const suffix = `-${period}`;
+  let marker: string | undefined;
+  do {
+    const page = await iam.send(new ListPoliciesCommand({ Scope: 'Local', Marker: marker }));
+    for (const p of page?.Policies ?? []) {
+      const name = p.PolicyName ?? '';
+      if (!p.Arn || !name.startsWith('bbg-deny-cur-') || !name.endsWith(suffix)) continue;
+      try {
+        if (await detachAndDelete(p.Arn)) {
+          metrics.addMetric('EnforcementRolledBack', MetricUnit.Count, 1);
+          logger.info('released closed-month CUR deny', { policyArn: p.Arn, period });
+        }
+      } catch (err) {
+        emitDetachFailure(p.Arn, err as Error);
+      }
+    }
+    marker = page?.IsTruncated ? page.Marker : undefined;
+  } while (marker);
+};
+
 export const handler = async (
   event: { period?: string; window?: Window } = {},
 ): Promise<{ rolledOver: number }> => {
@@ -296,6 +329,14 @@ export const handler = async (
     }
     cursor = r.LastEvaluatedKey as Record<string, unknown> | undefined;
   } while (cursor);
+
+  try {
+    await releaseClosedMonthCurDenies(target);
+  } catch (err) {
+    // A failed listing must not fail the stamped-row rollover above; the
+    // metric feeds the detach-failure alarm and the recheck pass retries.
+    emitDetachFailure('bbg-deny-cur-*', err as Error);
+  }
 
   metrics.publishStoredMetrics();
   logger.info('period-rollover complete', { period: target, window, rolledOver });

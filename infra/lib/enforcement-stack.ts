@@ -17,6 +17,9 @@ export interface EnforcementStackProps extends cdk.StackProps {
   readonly auth: NetworkAndAuthStack;
   /** Optional custom-domain URL for the "view your spend" link in emails. */
   readonly appUrl?: string;
+  /** The CUR + Budgets channel is deployed (BudgetsActionStack): the monthly
+   *  rollover also releases the closed month's `bbg-deny-cur-*` denies. */
+  readonly budgetsActionEnabled?: boolean;
 }
 
 /**
@@ -152,8 +155,22 @@ export class EnforcementStack extends cdk.Stack {
         STAGE_PREFIX: stagePrefix,
         RUNNING_SPEND_TABLE: data.runningSpend.tableName,
         PRINCIPAL_ACTIVITY_TABLE: data.principalActivity.tableName,
+        // iamForAccount uses the Lambda's own role only for this account.
+        // Without it, every home-account deny is sent to an AssumeRole of
+        // `bbg-enforcement` here, which does not exist, so no deny is
+        // released at rollover. Lambda sets no account-id variable itself.
+        AWS_ACCOUNT_ID: this.account,
+        ...(props.budgetsActionEnabled ? { BUDGETS_ACTION_ENABLED: 'true' } : {}),
       },
     });
+    if (props.budgetsActionEnabled) {
+      // Finding the closed month's bbg-deny-cur-* policies by name needs
+      // ListPolicies, which has no resource-level scope. Detach and delete
+      // stay scoped to bbg-deny-* below.
+      this.periodRollover.addToRolePolicy(
+        new iam.PolicyStatement({ actions: ['iam:ListPolicies'], resources: ['*'] }),
+      );
+    }
     data.runningSpend.grantReadWriteData(this.periodRollover);
     data.principalActivity.grantWriteData(this.periodRollover);
     this.periodRollover.addToRolePolicy(

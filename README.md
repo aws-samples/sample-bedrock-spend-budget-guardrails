@@ -268,7 +268,9 @@ Either way, the application that gets deployed is identical — the only differe
   `aws-samples`, so you control when you take a new release. See
   [Updating to a new release](#-updating-to-a-new-release).
 
-> **No cost-allocation setup required.** BBG meters and enforces entirely off **CloudTrail Bedrock data events + Bedrock model-invocation logging**, joined on `requestId`. It does **not** depend on AWS *IAM Principal Cost Tracking*, activated cost-allocation tags, or any consistent tagging taxonomy — the core real-time loop works on a stock account out of the box. (Cost-allocation tags matter only for the **opt-in** secondary reconciliation layers — CUR 2.0 and AWS Budgets Actions — which BBG uses as a books-closing cross-check, never as the primary shutoff. Principal tags that *are* present get surfaced on the Identities directory for convenience, but no metering or enforcement decision reads them.)
+> **No cost-allocation setup required.** BBG meters and enforces entirely off **CloudTrail Bedrock data events + Bedrock model-invocation logging**, joined on `requestId`. It does **not** depend on AWS *IAM Principal Cost Tracking*, activated cost-allocation tags, or any consistent tagging taxonomy — the core real-time loop works on a stock account out of the box. (Cost-allocation tags matter only for the **opt-in** CUR 2.0 reconciliation, which BBG uses as a books-closing cross-check, never as the primary shutoff. Principal tags that *are* present get surfaced on the Identities directory for convenience, but no metering or enforcement decision reads them.)
+
+> **The AWS Budgets Action (CUR) backstop is turned off.** It doesn't block spend yet, because AWS's IAM-principal cost tags work differently from what it assumed, so its AWS Budgets never saw any spend. The guard's own meter still enforces every budget. `bbg:enableBudgetsAction` no longer turns it on from v2.0.0, and an install that had it on gets it turned off on upgrade (its stack stays, with its stream mapping disabled); see [`docs/parallel-enforcement.md`](docs/parallel-enforcement.md) for why and for removing what it left in AWS Budgets and IAM.
 
 #### Optional: multi-account / Org-wide enrollment
 
@@ -498,7 +500,7 @@ sample-bedrock-spend-budget-guardrails/
 │       ├── org-discount-resolver/    # hourly + on-write Org walk → effective discount per account
 │       ├── inference-profile-refresher/
 │       ├── cur-reconciler/           # daily Athena vs meter compare
-│       ├── budgets-action-sync/      # opt-in mirror to native AWS Budgets + Budget Actions
+│       ├── budgets-action-sync/      # mirror to native AWS Budgets + Budget Actions (turned off)
 │       ├── cwl-forwarder/            # non-home metered region → home event bus
 │       ├── notify/                   # SES emails on threshold + enforcement events
 │       ├── pre-token-gen/            # Cognito V2 trigger emits bbg:scope claim
@@ -589,7 +591,7 @@ Two scenarios are tracked: **Light demo** (~10k Bedrock invocations/month) and *
 - [`docs/threat-model.md`](docs/threat-model.md) — STRIDE threat model + mitigations (machine-readable export in [`docs/threat-model.json`](docs/threat-model.json)).
 - [`docs/perf-tuning.md`](docs/perf-tuning.md) — quarterly per-Lambda memory sweep driven by Lambda Power Tuning.
 - [`docs/cur-reconciliation.md`](docs/cur-reconciliation.md) — how CUR 2.0 IAM-principal allocation is layered as a second source.
-- [`docs/parallel-enforcement.md`](docs/parallel-enforcement.md) — opt-in CUR + AWS Budgets enforcement channel that runs in parallel to the real-time meter (defense-in-depth).
+- [`docs/parallel-enforcement.md`](docs/parallel-enforcement.md) — the CUR + AWS Budgets enforcement channel, turned off until its redesign: why, and cleanup for installs that had it on.
 - [`docs/multi-agent.md`](docs/multi-agent.md) — Bedrock Agents and multi-agent collaboration coverage.
 - [`docs/multi-account-multi-region.md`](docs/multi-account-multi-region.md) — multi-region + multi-account expansion architecture (cross-region log forwarding via EventBridge, cross-account StackSet topology, OU vs explicit-account vs external enrollment paths, phased rollout).
 - [`docs/declarative-budgets.md`](docs/declarative-budgets.md) — YAML/JSON manifest format + dry-run-first apply API. Authoring budgets in git instead of by hand in the web app.

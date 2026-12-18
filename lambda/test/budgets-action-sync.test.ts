@@ -85,6 +85,9 @@ vi.mock('@aws-sdk/client-iam', () => {
     GetPolicyCommand: class extends FakeCommand {
       readonly _kind = 'GetPolicy';
     },
+    GetPolicyVersionCommand: class extends FakeCommand {
+      readonly _kind = 'GetPolicyVersion';
+    },
   };
 });
 
@@ -243,7 +246,8 @@ describe('budgets-action-sync', () => {
     expect(createBudget).toBeDefined();
     const budget = (createBudget!.input.Budget as Record<string, unknown>) ?? {};
     const filters = budget.CostFilters as Record<string, string[]>;
-    expect(filters.TagKeyValue?.[0]).toBe(`user:iamPrincipal$${PRINCIPAL}`);
+    // The bare ARN: the table key's `principal#` prefix is not in billing data.
+    expect(filters.TagKeyValue?.[0]).toBe('user:iamPrincipal$arn:aws:iam::123456789012:user/alice');
     expect(filters.LinkedAccount?.[0]).toBe('123456789012');
 
     // CreateBudgetAction must reference the BudgetsActionRole.
@@ -352,16 +356,25 @@ describe('budgets-action-sync', () => {
     // First call to populate the deterministic policy ARN, then
     // re-mock DescribeBudgetActionsForBudget to return the same ARN.
     let knownArn: string | undefined;
+    let knownDocument: string | undefined;
     iamSendMock.mockImplementation((cmd: { _kind: string; input: Record<string, unknown> }) => {
       if (cmd._kind === 'CreatePolicy') {
         knownArn = `arn:aws:iam::123456789012:policy/${cmd.input.PolicyName as string}`;
+        knownDocument = cmd.input.PolicyDocument as string;
         const err = Object.assign(new Error('exists'), {
           name: 'EntityAlreadyExistsException',
         });
         return Promise.reject(err);
       }
       if (cmd._kind === 'GetPolicy') {
-        return Promise.resolve({ Policy: { Arn: cmd.input.PolicyArn as string } });
+        return Promise.resolve({ Policy: { Arn: cmd.input.PolicyArn as string, DefaultVersionId: 'v1' } });
+      }
+      // The existing policy already holds this document (IAM returns it
+      // URL-encoded), so no new version is written.
+      if (cmd._kind === 'GetPolicyVersion') {
+        return Promise.resolve({
+          PolicyVersion: { VersionId: 'v1', Document: encodeURIComponent(knownDocument ?? '') },
+        });
       }
       return Promise.reject(new Error(`Unexpected: ${cmd._kind}`));
     });
@@ -400,7 +413,7 @@ describe('budgets-action-sync', () => {
     expect(captured.filter((m) => m.name === 'BudgetsActionSyncFailures')).toHaveLength(0);
   });
 
-  it('emits BudgetsActionSyncFailures when CreateBudget fails', async () => {
+  it('emits BudgetsActionSyncFailures and fails the invocation when CreateBudget fails', async () => {
     const handler = await importHandler();
 
     budgetsSendMock.mockImplementation((cmd: { _kind: string; input: Record<string, unknown> }) => {
@@ -414,8 +427,9 @@ describe('budgets-action-sync', () => {
       return Promise.resolve(dispatchBudgets(cmd));
     });
 
-    const out = await handler(insertEvent() as never);
-    expect(out).toEqual({ processed: 0, failures: 1 });
+    // The invocation fails so the stream event source retries the batch
+    // and finally sends it to the on-failure queue.
+    await expect(handler(insertEvent() as never)).rejects.toThrow('1 of 1 records failed');
 
     const failureMetrics = captured.filter((m) => m.name === 'BudgetsActionSyncFailures');
     expect(failureMetrics).toHaveLength(1);

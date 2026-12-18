@@ -1,7 +1,7 @@
 import * as cdk from 'aws-cdk-lib';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
-import { DynamoEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
+import { DynamoEventSource, SqsDlq } from 'aws-cdk-lib/aws-lambda-event-sources';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import { Duration } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
@@ -11,10 +11,17 @@ import type { DataStack } from './data-stack.js';
 export interface BudgetsActionStackProps extends cdk.StackProps {
   readonly stagePrefix: string;
   readonly data: DataStack;
+  /** `false` keeps the stack but disables the sync's stream mapping, so
+   *  nothing is mirrored to AWS Budgets (app-stage's turned-off mode for an
+   *  install that had the channel on). Default `true`. */
+  readonly syncEnabled?: boolean;
 }
 
 /**
- * Opt-in (`bbg:enableBudgetsAction=true`) parallel enforcement channel.
+ * Parallel enforcement channel, turned off in every install for now: its
+ * Budget filter cannot match billed spend, so app-stage builds this stack
+ * only where `bbg:enableBudgetsAction` was on, with `syncEnabled: false`
+ * (until its redesign; see docs/parallel-enforcement.md).
  *
  * Defense-in-depth: the real-time meter remains the primary signal for
  * stopping runaway spend. AWS Budgets fires on the CUR cadence (~24h
@@ -129,6 +136,10 @@ export class BudgetsActionStack extends cdk.Stack {
     data.budgets.grantStreamRead(this.sync);
     data.inferenceProfiles.grantReadData(this.sync);
 
+    // The handler fails the invocation when any record fails, so the event
+    // source retries (bisecting the batch) and then sends the failed
+    // record's details to the DLQ. `deadLetterQueue` above only covers
+    // asynchronous invocations, which a stream mapping never makes.
     this.sync.addEventSource(
       new DynamoEventSource(data.budgets, {
         startingPosition: lambda.StartingPosition.LATEST,
@@ -136,6 +147,8 @@ export class BudgetsActionStack extends cdk.Stack {
         maxBatchingWindow: Duration.seconds(2),
         retryAttempts: 3,
         bisectBatchOnError: true,
+        onFailure: new SqsDlq(dlq),
+        enabled: props.syncEnabled ?? true,
       }),
     );
 
@@ -172,6 +185,7 @@ export class BudgetsActionStack extends cdk.Stack {
           'iam:DeletePolicy',
           'iam:DeletePolicyVersion',
           'iam:GetPolicy',
+          'iam:GetPolicyVersion',
           'iam:ListPolicyVersions',
         ],
         resources: [curDenyArnPattern],

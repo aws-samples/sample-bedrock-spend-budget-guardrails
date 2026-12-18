@@ -40,8 +40,9 @@ import {
   ThresholdValidationError,
   validateThresholds,
 } from '../../shared/thresholds.js';
-import { Window, WINDOWS, isClosedPeriod } from '../../shared/period.js';
+import { Window, WINDOWS, isClosedPeriod, periodFor, previousPeriodFor } from '../../shared/period.js';
 import { stampedBudgetTarget } from '../../shared/policies.js';
+import { curDenyPolicyName } from '../../budgets-action-sync/naming.js';
 import {
   DEFAULTS_PRINCIPAL,
   DEFAULTS_TARGET,
@@ -700,7 +701,64 @@ export const handler = async (
       return wildcard ? found.filter((row) => stampedBudgetTarget(row) === target) : found;
     };
     const stamped = await findStampedRows();
+
+    // The opt-in CUR + Budgets channel's deny (`bbg-deny-cur-<hash>-<month>`)
+    // is attached by AWS Budgets itself, so no spend row carries it. Detach
+    // this budget's CUR deny, this month's and last month's (a closed month's
+    // lives until its rollover), from whatever it is attached to. The policy
+    // itself stays: the budget's Budgets Action still references it. Only
+    // the home account holds these (budgets-action-sync creates them there).
+    // Runs only where that channel is deployed (BUDGETS_ACTION_ENABLED, set
+    // by app-stage).
+    const curReleased: string[] = [];
+    const curPeriods =
+      process.env.BUDGETS_ACTION_ENABLED === 'true'
+        ? new Set([periodFor('monthly'), previousPeriodFor('monthly')])
+        : new Set<string>();
+    for (const period of curPeriods) {
+      const policyArn = `arn:aws:iam::${process.env.AWS_ACCOUNT_ID}:policy/${curDenyPolicyName(principal, target, period)}`;
+      try {
+        const iam = await iamForAccount(process.env.AWS_ACCOUNT_ID ?? '');
+        // No confirm wait: on an install without the channel the policy never
+        // exists, and every release would pay the wait.
+        const ents = await listPolicyEntitiesIfExists(iam, policyArn, []);
+        let detached = false;
+        for (const u of ents?.PolicyUsers ?? []) {
+          if (!u.UserName) continue;
+          await iam.send(new DetachUserPolicyCommand({ UserName: u.UserName, PolicyArn: policyArn }));
+          detached = true;
+        }
+        for (const r of ents?.PolicyRoles ?? []) {
+          if (!r.RoleName) continue;
+          await iam.send(new DetachRolePolicyCommand({ RoleName: r.RoleName, PolicyArn: policyArn }));
+          detached = true;
+        }
+        if (!detached) continue;
+      } catch (err) {
+        logger.error('Failed to release CUR deny policy', { policyArn, err: (err as Error).message });
+        return json(500, { error: 'Failed to release deny policy', detail: (err as Error).message });
+      }
+      logger.info('release: detached CUR deny', { policyArn });
+      curReleased.push(policyArn);
+      emitAudit(callerIdentity(event), scope, {
+        action: 'budgets.release',
+        targetAccountId: targetAccount || accountFromPolicyArn(policyArn) || '*',
+        detail: { principal, target, policyArn },
+      });
+      await recordActivity({
+        principal,
+        type: 'enforcement.released',
+        summary: `Enforcement manually released for ${target}`,
+        detail: { target, policyArn },
+        actor: callerIdentity(event),
+      });
+    }
+
     if (stamped.length === 0) {
+      if (curReleased.length > 0) {
+        metrics.publishStoredMetrics();
+        return json(200, { released: true, policyArn: curReleased[0] });
+      }
       return json(200, { released: false, reason: 'No active enforcement found' });
     }
 

@@ -11,14 +11,19 @@ import {
 } from '@aws-sdk/client-budgets';
 import {
   CreatePolicyCommand,
+  CreatePolicyVersionCommand,
+  DeletePolicyVersionCommand,
   GetPolicyCommand,
+  GetPolicyVersionCommand,
   IAMClient,
+  ListPolicyVersionsCommand,
 } from '@aws-sdk/client-iam';
 import { QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
 import type { DynamoDBStreamEvent, DynamoDBRecord } from 'aws-lambda';
 import { ddb } from '../shared/ddb.js';
-import { buildDenyPolicy } from '../shared/policies.js';
+import { buildDenyPolicy, principalToAttachTarget } from '../shared/policies.js';
+import type { Window } from '../shared/period.js';
 import { logger, metrics, MetricUnit } from '../shared/powertools.js';
 import { getConfiguredMemoryMb, recordSelfCost } from '../shared/self-cost.js';
 import {
@@ -61,7 +66,38 @@ interface BudgetRow {
   unlimited?: boolean;
   enabled: boolean;
   condition?: { tagKey?: string; tagValue?: string };
+  window?: Window;
 }
+
+/**
+ * Only monthly rows are mirrored. AWS Budgets data is "updated up to three
+ * times a day. Updates typically occur 8–12 hours after the previous update"
+ * (docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html),
+ * which is longer than a 5h window and most of a day, and the CUR deny is
+ * named and released per month, so a daily, weekly or 5h breach would deny
+ * until the month ends. The guard's own meter enforces those windows.
+ */
+const isMonthly = (row: BudgetRow): boolean => (row.window ?? 'monthly') === 'monthly';
+
+// IAM keeps at most five versions of a customer managed policy.
+const MAX_POLICY_VERSIONS = 5;
+
+const decodePolicyDocument = (doc: string): string => {
+  try {
+    return decodeURIComponent(doc);
+  } catch {
+    return doc;
+  }
+};
+
+const sameDocument = (stored: string | undefined, desired: string): boolean => {
+  if (!stored) return false;
+  try {
+    return JSON.stringify(JSON.parse(decodePolicyDocument(stored))) === desired;
+  } catch {
+    return false;
+  }
+};
 
 const profilesForModel = async (target: string): Promise<string[]> => {
   if (!target.startsWith('model#') || target === 'model#*') return [];
@@ -81,42 +117,72 @@ const profilesForModel = async (target: string): Promise<string[]> => {
 };
 
 /**
- * Idempotent CreatePolicy. Catches `EntityAlreadyExistsException` and
- * returns the existing policy ARN via `GetPolicy`.
+ * Idempotent CreatePolicy. When the policy already exists (every sync after
+ * the first one of a month), its default version is compared with the
+ * document built from the row now, and a new default version is written
+ * when they differ, so a condition change reaches the deny AWS Budgets
+ * attaches (a new inference profile only at the row's next edit: the
+ * profile refresher writes no Budgets row). The oldest non-default version
+ * is deleted first when IAM's five-version limit is reached.
  */
 const ensureDenyPolicy = async (
   policyName: string,
   document: object,
 ): Promise<string> => {
   const expectedArn = `arn:aws:iam::${ACCOUNT_ID}:policy/${policyName}`;
+  const desired = JSON.stringify(document);
   try {
     await iam.send(
       new CreatePolicyCommand({
         PolicyName: policyName,
-        PolicyDocument: JSON.stringify(document),
+        PolicyDocument: desired,
         Description:
           'BBG generated deny policy — attached by AWS Budgets when the CUR-driven budget threshold is breached. Parallel to the real-time bbg-deny-* path; uses bbg-deny-cur- prefix to avoid namespace collisions.',
       }),
     );
     return expectedArn;
   } catch (err) {
-    if ((err as { name?: string }).name === 'EntityAlreadyExistsException') {
-      const r = await iam.send(new GetPolicyCommand({ PolicyArn: expectedArn }));
-      return r.Policy?.Arn ?? expectedArn;
-    }
-    throw err;
+    if ((err as { name?: string }).name !== 'EntityAlreadyExistsException') throw err;
   }
+  const r = await iam.send(new GetPolicyCommand({ PolicyArn: expectedArn }));
+  const arn = r.Policy?.Arn ?? expectedArn;
+  const defaultId = r.Policy?.DefaultVersionId;
+  if (defaultId) {
+    const v = await iam.send(
+      new GetPolicyVersionCommand({ PolicyArn: arn, VersionId: defaultId }),
+    );
+    if (sameDocument(v.PolicyVersion?.Document, desired)) return arn;
+  }
+  const versions = (await iam.send(new ListPolicyVersionsCommand({ PolicyArn: arn }))).Versions ?? [];
+  if (versions.length >= MAX_POLICY_VERSIONS) {
+    const oldest = versions
+      .filter((x) => !x.IsDefaultVersion && x.VersionId)
+      .sort((a, b) => (a.CreateDate?.getTime() ?? 0) - (b.CreateDate?.getTime() ?? 0))[0];
+    if (oldest?.VersionId) {
+      await iam.send(new DeletePolicyVersionCommand({ PolicyArn: arn, VersionId: oldest.VersionId }));
+    }
+  }
+  await iam.send(
+    new CreatePolicyVersionCommand({ PolicyArn: arn, PolicyDocument: desired, SetAsDefault: true }),
+  );
+  return arn;
 };
 
 /**
  * Builds the Budgets `CostFilters` map for one (principal, target) pair.
- * `iamPrincipal` cost-allocation tag must be activated in the Billing
- * console (see `docs/cur-reconciliation.md`). `LinkedAccount` keeps the
- * filter scoped to this account when the export aggregates an
- * Organization.
+ * The tag value is the bare IAM ARN, without the Budgets table's
+ * `principal#` key prefix. `LinkedAccount` keeps the filter scoped to this
+ * account when the export aggregates an Organization.
+ *
+ * shortcut: this filter still matches no billed spend. AWS's IAM-principal
+ * cost-allocation tags are `iamPrincipal/<IAM tag key>`, copied from the
+ * principal's own IAM tags (docs.aws.amazon.com/awsaccountbilling/latest/
+ * aboutv2/iam-principal-cost-allocation.html); no tag holds the principal
+ * ARN. That is why app-stage keeps this channel off. The redesign
+ * tags each principal and filters on that tag.
  */
 const costFiltersFor = (principal: string): Record<string, string[]> => ({
-  TagKeyValue: [`user:iamPrincipal$${principal}`],
+  TagKeyValue: [`user:iamPrincipal$${principal.replace(/^principal#(agent-role#)?/, '')}`],
   LinkedAccount: [ACCOUNT_ID],
   Service: [
     'Amazon Bedrock',
@@ -169,17 +235,68 @@ const upsertBudget = async (row: BudgetRow): Promise<void> => {
   }
 };
 
+/**
+ * The IAM user or role a Budgets Action can attach the deny to: a bare
+ * name (IAM Attach*Policy refuses a path), in this account only. Null for
+ * federated, SSO-user and source-identity keys, which the real-time
+ * channel gates by the policy's Condition block instead.
+ */
+const budgetsActionTarget = (principal: string): { Users: string[] } | { Roles: string[] } | null => {
+  const inner = principal.replace(/^principal#(agent-role#)?/, '');
+  if (!inner.startsWith(`arn:aws:iam::${ACCOUNT_ID}:`)) return null;
+  const t = principalToAttachTarget(principal);
+  if (!t) return null;
+  return t.attachKind === 'user' ? { Users: [t.name] } : { Roles: [t.name] };
+};
+
+const deleteBudgetActions = async (
+  budgetName: string,
+  actionIds: (string | undefined)[],
+): Promise<void> => {
+  for (const ActionId of actionIds) {
+    if (!ActionId) continue;
+    await budgets
+      .send(new DeleteBudgetActionCommand({ AccountId: ACCOUNT_ID, BudgetName: budgetName, ActionId }))
+      .catch((err) => {
+        if ((err as { name?: string }).name !== 'NotFoundException') throw err;
+      });
+  }
+};
+
 const upsertBudgetAction = async (row: BudgetRow): Promise<void> => {
+  const budgetName = curBudgetName(row.principal, row.target);
+  // Every action on this budget is ours: the budget is named for this row
+  // (`bbg-<hash>-...`, naming.ts) and this Lambda is its only writer. They
+  // are matched by type, not by policy ARN, because the ARN changes each
+  // month (`bbg-deny-cur-<hash>-<period>`): a later month's sync updates the
+  // action instead of adding a second one beside it.
+  const existing = (
+    await budgets.send(
+      new DescribeBudgetActionsForBudgetCommand({
+        AccountId: ACCOUNT_ID,
+        BudgetName: budgetName,
+      }),
+    )
+  ).Actions ?? [];
+  const ours = existing.filter((a) => (a.ActionType ?? 'APPLY_IAM_POLICY') === 'APPLY_IAM_POLICY');
+
   const blockTh = blockThreshold(resolveThresholds(row));
-  if (!blockTh) {
-    // Alert-only budgets (no `block` threshold) don't need a Budgets
-    // Action — the threshold notification on the Budget itself is
-    // sufficient. We still keep the Budget object so operators see a
-    // unified view.
+  const attachTarget = budgetsActionTarget(row.principal);
+  if (!blockTh || !attachTarget) {
+    // No deny to mirror: an alert-only budget (no `block` threshold), or a
+    // principal AWS Budgets cannot attach a policy to. The Budget is kept
+    // (it has no notifications today; see parallel-enforcement.md). Remove
+    // any action an earlier sync made (the budget was deny before), and
+    // create no bbg-deny-cur-* policy that no action would reference.
+    if (!attachTarget) {
+      logger.info('Principal not directly attachable; skipping Budget Action', {
+        principal: row.principal,
+      });
+    }
+    await deleteBudgetActions(budgetName, ours.map((a) => a.ActionId));
     return;
   }
 
-  const budgetName = curBudgetName(row.principal, row.target);
   const profiles = await profilesForModel(row.target);
   const policyDoc = buildDenyPolicy({
     target: row.target,
@@ -200,37 +317,10 @@ const upsertBudgetAction = async (row: BudgetRow): Promise<void> => {
     );
   }
 
-  // AWS Budgets has no DescribeBudgetAction-by-name API; we list all
-  // actions for the budget and look for one whose IAM policy ARN matches
-  // ours. If found, UpdateBudgetAction; else CreateBudgetAction. This is
-  // the canonical idempotency pattern for Budget Actions.
-  const existing = await budgets.send(
-    new DescribeBudgetActionsForBudgetCommand({
-      AccountId: ACCOUNT_ID,
-      BudgetName: budgetName,
-    }),
-  );
-  const match = (existing.Actions ?? []).find(
-    (a) => a.Definition?.IamActionDefinition?.PolicyArn === policyArn,
-  );
-
-  const principalToAttach = row.principal.replace(/^principal#(agent-role#)?/, '');
-  const isUser = /^arn:aws:iam::\d+:user\//.test(principalToAttach);
-  const isRole = /^arn:aws:iam::\d+:role\//.test(principalToAttach);
-  if (!isUser && !isRole) {
-    // Federated / SAML / agent-service principals are gated by the policy's
-    // Condition block in the real-time channel. Budgets Actions can't
-    // attach to them, so skip the action — the Budget itself still
-    // notifies the subscriber.
-    logger.info('Principal not directly attachable; skipping Budget Action', {
-      principal: row.principal,
-    });
-    return;
-  }
-
-  const attachTarget = isUser
-    ? { Users: [principalToAttach.split('/').slice(1).join('/')] }
-    : { Roles: [principalToAttach.split('/').slice(1).join('/')] };
+  // Keep one action; extras (from the duplicate-per-month bug in v1.9.0 and
+  // earlier) are deleted so AWS Budgets runs one deny, not several.
+  const [match, ...extras] = ours;
+  await deleteBudgetActions(budgetName, extras.map((a) => a.ActionId));
 
   const definition = {
     IamActionDefinition: {
@@ -341,6 +431,20 @@ const handleRecord = async (record: DynamoDBRecord): Promise<void> => {
     return;
   }
 
+  if (!isMonthly(row)) {
+    // Daily, weekly and 5h rows are not mirrored (see isMonthly). A row
+    // that was monthly before keeps a mirror under its own guard-made
+    // name; remove it. Only that one name is touched, never any other
+    // budget in the account.
+    logger.info('Non-monthly budget row; not mirrored to AWS Budgets', {
+      principal: row.principal,
+      target: row.target,
+      window: row.window,
+    });
+    await removeBudget(row);
+    return;
+  }
+
   await upsertBudget(row);
   await upsertBudgetAction(row);
 };
@@ -380,5 +484,13 @@ export const handler = async (
   // Suppress unused warning on STAGE_PREFIX (kept for future structured
   // logging dimensions).
   void STAGE_PREFIX;
+  // A resolved invocation checkpoints the shard past every record in the
+  // batch, so a failed record must fail the invocation: the event source
+  // then retries (bisecting the batch) and finally sends the record to the
+  // on-failure queue. Every step above is idempotent, so the records that
+  // did succeed are safe to process again.
+  if (failures > 0) {
+    throw new Error(`budgets-action-sync: ${failures} of ${event.Records.length} records failed`);
+  }
   return { processed, failures };
 };

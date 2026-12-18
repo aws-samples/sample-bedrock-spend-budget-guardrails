@@ -81,7 +81,7 @@ All tables are on-demand, PITR-enabled, and encrypted with the shared data-plane
 
 | Table | PK / SK | GSI | TTL | Role |
 |---|---|---|---|---|
-| `Budgets` | `principal` / `target` (`model#<id>` \| `model#*` \| `profile#<arn>` \| `profile#*`) | `byTarget` (`target`, `principal`) | — | Operator-authored limits. Stream (`NEW_AND_OLD_IMAGES`) feeds the opt-in `budgets-action-sync`. |
+| `Budgets` | `principal` / `target` (`model#<id>` \| `model#*` \| `profile#<arn>` \| `profile#*`) | `byTarget` (`target`, `principal`) | — | Operator-authored limits. Stream (`NEW_AND_OLD_IMAGES`) is for `budgets-action-sync`, turned off in v2.0.0. |
 | `RunningSpend` | `principal` / `sk` = `period#YYYY-MM#target#<id>` | `byPeriod` (`period`, `principal`) | `ttl`, ~13 months of history | The meter's accumulator. Stream feeds `enforcement`, `ledger-writer`, and `notify`. |
 | `IdentityCache` | `requestId` | — | `ttl`, 15 days | The requestId join target written by `identity-cache`. Outlives async retries and metering DLQ redrives of the invocation log. |
 | `PendingMeter` | `requestId` | — | `ttl`, 1 hour | Invocations parked waiting for identity to arrive. |
@@ -114,7 +114,7 @@ All tables are on-demand, PITR-enabled, and encrypted with the shared data-plane
 | `cur-reconciler` | EventBridge Scheduler (daily) | Athena: CUR 2.0 vs. the meter's invocation ledger, both watermarked to bill-complete days; alarms on drift. |
 | `cwl-forwarder` | CWL subscription in non-home metered regions | Ships invocation events to the home-region default event bus. |
 | `pre-token-gen` | Cognito V2 trigger | Emits the `bbg:scope` claim. |
-| `budgets-action-sync` | `Budgets` DDB stream (opt-in) | Mirrors rows to native AWS Budgets + Budget Actions. |
+| `budgets-action-sync` | `Budgets` DDB stream (turned off in v2.0.0, see `docs/parallel-enforcement.md`) | Mirrors monthly rows to native AWS Budgets + Budget Actions. |
 | `gateway` | API GW route (opt-in, default off) | `sts:SetSourceIdentity` + transitive-tag attribution proxy. |
 
 ## Hierarchical custom pricing discounts

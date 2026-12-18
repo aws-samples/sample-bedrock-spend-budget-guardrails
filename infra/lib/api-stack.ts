@@ -22,6 +22,9 @@ export interface ApiStackProps extends cdk.StackProps {
   /** Hierarchical-discount resolver — the pricing-overrides API invokes it
    *  on-write so a new OU/org discount re-materializes within seconds. */
   readonly discountResolver: BbgNodejsFunction;
+  /** The CUR + Budgets channel is deployed (BudgetsActionStack): budget
+   *  release also detaches its `bbg-deny-cur-*` deny. */
+  readonly budgetsActionEnabled?: boolean;
 }
 
 export class ApiStack extends cdk.Stack {
@@ -115,7 +118,10 @@ export class ApiStack extends cdk.Stack {
       handlerName: 'api/budgets',
       timeout: Duration.seconds(15),
       memorySize: 256,
-      environment: commonEnv,
+      environment: {
+        ...commonEnv,
+        ...(props.budgetsActionEnabled ? { BUDGETS_ACTION_ENABLED: 'true' } : {}),
+      },
     });
     this.budgetsApi = budgets;
     data.budgets.grantReadWriteData(budgets);

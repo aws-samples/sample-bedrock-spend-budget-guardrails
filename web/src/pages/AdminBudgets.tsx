@@ -231,6 +231,13 @@ export const AdminBudgets = ({
         {error && (
           <StatusIndicator type="error">Error: {error}</StatusIndicator>
         )}
+        {/* The CUR + AWS Budgets Action backstop is turned off in every
+            install (infra/lib/stages/app-stage.ts); greyed so nobody
+            reads it as a second line of enforcement. */}
+        <Box variant="small" color="text-status-inactive">
+          AWS Budgets Action (CUR) backstop: off. It doesn&apos;t block spend yet, because AWS&apos;s
+          IAM-principal cost tags work differently. The guard&apos;s own meter still enforces every budget.
+        </Box>
         <Table
           loading={loading}
           loadingText="Fetching budgets"

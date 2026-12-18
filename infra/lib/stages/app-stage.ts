@@ -44,7 +44,23 @@ export class AppStage extends cdk.Stage {
     // Context flags read at synth time.
     const enableGateway = node.tryGetContext('bbg:enableGateway') === true;
     const enableMultiAgent = node.tryGetContext('bbg:enableMultiAgent') === true;
-    const enableBudgetsAction = node.tryGetContext('bbg:enableBudgetsAction') === true;
+    // The opt-in CUR + Budgets channel is turned off in every install, and
+    // `bbg:enableBudgetsAction` no longer turns it on: its AWS Budgets filter on a
+    // `user:iamPrincipal$<arn>` tag matches no billed spend, because AWS's
+    // IAM-principal cost-allocation tags are `iamPrincipal/<IAM tag key>`
+    // copied from the principal's own IAM tags, so its deny could never
+    // fire. The guard's own meter enforces every budget. The code stays for
+    // the redesign. See docs/parallel-enforcement.md.
+    //
+    // An install that has the flag on keeps BudgetsActionStack, with its
+    // stream mapping disabled so the sync never runs. Dropping the stack
+    // from the app would not delete it (CDK never deletes a stack it no
+    // longer synthesizes), so its old sync would keep running, and DataStack
+    // would drop the Budgets stream-ARN export only that stack imports,
+    // which CloudFormation refuses while the import exists.
+    const enableBudgetsAction = false;
+    // `-c key=true` arrives as the string 'true'; cdk.json and SSM give a boolean.
+    const budgetsActionRequested = [true, 'true'].includes(node.tryGetContext('bbg:enableBudgetsAction'));
     const meteredRegions: string[] = node.tryGetContext('bbg:meteredRegions') ?? ['us-west-2'];
     // Per-stage enrollment: same shape as `bbg:domainNames` so dev and
     // prod can enroll different sets of member accounts (or in this
@@ -177,6 +193,13 @@ export class AppStage extends cdk.Stage {
       stackName: `${stagePrefix}-bbg-data`,
       stagePrefix,
     });
+    if (budgetsActionRequested) {
+      // On a stack, not the Stage: synth reports a stack's annotations only.
+      cdk.Annotations.of(data).addWarningV2(
+        'bbg:enableBudgetsActionIgnored',
+        "bbg:enableBudgetsAction no longer turns the CUR + AWS Budgets Action channel on: it is turned off because it cannot block spend yet. While the key is true, its stack stays deployed with its stream mapping disabled; docs/parallel-enforcement.md says how to remove it. The guard's own meter still enforces every budget.",
+      );
+    }
 
     // 3. Pricing refresher (depends on data).
     const pricing = new PricingStack(this, 'Pricing', {
@@ -233,6 +256,7 @@ export class AppStage extends cdk.Stage {
       data,
       auth,
       appUrl: domainName ? `https://${domainName}` : undefined,
+      budgetsActionEnabled: enableBudgetsAction,
     });
     enforcement.addDependency(data);
     enforcement.addDependency(auth);
@@ -245,6 +269,7 @@ export class AppStage extends cdk.Stage {
       data,
       meteredRegions,
       discountResolver: pricing.discountResolver,
+      budgetsActionEnabled: enableBudgetsAction,
     });
     api.addDependency(auth);
     api.addDependency(data);
@@ -418,14 +443,15 @@ export class AppStage extends cdk.Stage {
     observability.addDependency(data);
     observability.addDependency(web);
 
-    // 10. Optional: parallel CUR + Budgets enforcement channel
-    // (defense-in-depth, ~24h trailing). Default off; the real-time
-    // meter remains primary. See `docs/parallel-enforcement.md`.
-    if (enableBudgetsAction) {
+    // 10. Parallel CUR + Budgets enforcement channel (defense-in-depth,
+    // ~24h trailing). Turned off for now (see enableBudgetsAction above);
+    // the real-time meter remains primary. See `docs/parallel-enforcement.md`.
+    if (enableBudgetsAction || budgetsActionRequested) {
       const budgetsAction = new BudgetsActionStack(this, 'BudgetsAction', {
         stackName: `${stagePrefix}-bbg-budgets-action`,
         stagePrefix,
         data,
+        syncEnabled: enableBudgetsAction,
       });
       budgetsAction.addDependency(data);
     }

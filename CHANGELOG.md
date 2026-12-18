@@ -8,6 +8,41 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-18
+
+A major release, by the `docs/releasing.md` table: the `bbg:enableBudgetsAction` context key no longer turns on what it named, and the `BudgetsActionSyncFailures` metric is no longer emitted. Both are listed under Breaking. No install needs operator action to upgrade; read the upgrade note below. It also fixes a period-rollover bug that kept every home-account deny in place after its period closed.
+
+### Breaking
+
+- `bbg:enableBudgetsAction` (CDK context and operator-config key) no longer turns the CUR + AWS Budgets Action channel (`BudgetsActionStack`, `budgets-action-sync`) on: the channel is turned off in every install. While the key is `true`, it only keeps `<stage>-bbg-budgets-action` deployed (or creates it) with the sync's stream mapping disabled, and synth prints a warning. The channel doesn't block spend yet: its AWS Budgets filtered on a cost-allocation tag `user:iamPrincipal$<principal>`, but AWS's IAM-principal cost-allocation tags are `iamPrincipal/<IAM tag key>`, copied from the principal's own IAM tags, so no billed spend ever matched and its deny could never attach. The guard's own meter still enforces every budget. The code stays for a redesign that ships once a live test shows a real deny. The Budgets page shows the backstop as off, in one greyed line.
+- The `BudgetsActionSyncFailures` metric is no longer emitted, because the sync no longer runs.
+- Upgrade note, for an install that had `bbg:enableBudgetsAction` on. What you see: synth prints the warning above; the pipeline updates `<stage>-bbg-budgets-action` in place and disables the sync's stream mapping, so nothing more is mirrored to AWS Budgets; every other stack deploys as usual. What you do: nothing, for the upgrade itself. The stack is kept, not dropped, because CDK never deletes a stack it stops building (its old sync would keep running), and because `<stage>-bbg-data` exports the Budgets stream ARN to it, which CloudFormation refuses to remove while the stack imports it. To remove the channel completely, afterwards: delete the stack first, then turn the key off and deploy, then remove the AWS Budgets, Budget Actions and `bbg-deny-cur-*` policies it made, which are not in CloudFormation. None of them could have denied anyone, but AWS Budgets bills $0.10 a day for each action-enabled budget after the first two. `docs/parallel-enforcement.md` has the commands, which match only the guard's own `bbg-<16 hex>-` budget names and `bbg-deny-cur-` policies (in an account that holds dev and prod, both stages' objects). An install that never had the key on sees no change from this item.
+- Upgrade note, for every install (recommended, after the upgrade): a deny that an earlier period rollover failed to release (the Fixed item below) is still attached, and no scheduled run revisits a closed period. List the attached `bbg-deny-*` policies with `` aws iam list-policies --scope Local --query 'Policies[?starts_with(PolicyName, `bbg-deny-`) && AttachmentCount > `0`].PolicyName' `` in the home account (member-account denies were released as before). A name ends with its period (`-2026-11`, `-daily-2026-12-17`, `-5h-2026-12-18T15`); for each one of a closed period, press Release on its budget in the Budgets page (it releases every stamped period of that budget), or run `period-rollover` with `{"period": "<period>"}`.
+
+### Changed
+
+- The channel now mirrors monthly budget rows only. A daily, weekly or 5h row gets no AWS Budget, and a mirror an earlier sync made for one (the row was monthly before) is removed, by its guard-made name only, never any other budget in the account. AWS Budgets data is updated up to three times a day, 8-12 hours apart, longer than those windows, and the CUR deny is named and released per month, so a daily breach would have denied until the month ended. (Takes effect only once the channel is back on.)
+
+### Fixed
+
+- Period rollover now releases denies in the home account. Its Lambda had no `AWS_ACCOUNT_ID`, which Lambda does not set by itself, so every home-account deny went to an `sts:AssumeRole` of `bbg-enforcement` in the home account, a role only enrolled member accounts have. The call failed, the deny stayed attached into the next period with its stamp kept, and `PeriodRolloverDetachFailure` fired. `POST /admin/budget/release` was not affected. Denies that earlier rollovers left attached stay until an operator releases them; see the upgrade note above.
+
+These are in the turned-off CUR + Budgets channel; they take effect when its redesign ships. Found by an automated code scan.
+
+- A failed Budgets-table stream record now fails the sync invocation, so the event source retries it and finally sends the failed batch's details (shard and sequence range) to the sync DLQ, now wired as the mapping's on-failure destination; the record itself stays readable in the stream for 24 hours. Before, the handler swallowed the error and the batch checkpointed past it.
+- A path-qualified IAM role or user (SSO reserved roles, `user/engineering/alice`) is named in the Budgets Action by its bare name, as IAM requires; a principal in another account, or one AWS Budgets cannot attach to, gets no action.
+- The AWS Budget's tag filter value no longer carries the Budgets table's `principal#` key prefix.
+- A budget edit within the month (for example its condition) now reaches the `bbg-deny-cur-*` policy: a changed document is written as a new default version, staying within IAM's five-version limit. A new inference profile for the model reaches it at the row's next edit.
+- A row synced again in a later month updates its one Budgets Action to the new month's policy instead of adding a second action; extra actions from earlier versions are deleted.
+- A deny budget that becomes alert-only (action `alert` or warn-only thresholds) loses its Budgets Action.
+- No `bbg-deny-cur-*` policy is created for a principal AWS Budgets cannot attach to.
+- The monthly period rollover detaches and deletes the closed month's `bbg-deny-cur-*` policies, found by name, since AWS Budgets attaches them without stamping a spend row. The open month's stay.
+- `POST /admin/budget/release` also detaches the budget's `bbg-deny-cur-*` deny for this month and last month, and reports it released, instead of "No active enforcement found" while it was attached.
+
+### Known limits
+
+- The turned-off channel's code still has gaps that must be closed before it is turned back on; they are listed in `docs/parallel-enforcement.md` under "Before it is turned back on".
+
 ## [1.9.0] - 2026-12-18
 
 A minor release: rate limits on identity-lens budgets now trigger, so SSO users and source identities with an `rpm` or `tpm` budget (including default budgets materialized with the defaults' rate limits) can now be rate-denied, and the spend API rows gain an `enforcementTarget` field. It also fixes the release of wildcard denies, the Manifest page export and three Budgets page and notify issues. No configuration is needed to upgrade; read the upgrade note under Changed.
@@ -300,7 +335,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.0.0
 [1.9.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.9.0
 [1.8.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.8.0
 [1.7.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.7.0

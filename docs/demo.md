@@ -87,9 +87,9 @@ npm run -w @bbg/lambda force-rollover
 
 Manually invokes the `period-rollover` Lambda. It detaches every active `bbg-deny-*`, deletes them, and resets the spend rows. The Budgets page returns to all green.
 
-## 9. Dual-channel enforcement (advanced, opt-in)
+## 9. Dual-channel enforcement (turned off)
 
-If you've deployed with `bbg:enableBudgetsAction=true` (see [`docs/parallel-enforcement.md`](parallel-enforcement.md)), you can watch BOTH enforcement channels fire on the same principal. The real-time channel fires within seconds of the spend crossing the limit; the AWS Budgets channel fires on the next CUR refresh (~24h trailing) and attaches a separately-named `bbg-deny-cur-*` policy.
+The CUR + AWS Budgets Action channel is turned off in v2.0.0: it doesn't block spend yet, because AWS's IAM-principal cost tags work differently, and `bbg:enableBudgetsAction` no longer turns it on. The guard's own meter still enforces every budget. See [`docs/parallel-enforcement.md`](parallel-enforcement.md). The steps below are kept from the earlier design for reference only: they do not run today, have known errors, and the redesign will replace them.
 
 ### 9a. Set a budget and watch the AWS Budget object materialize
 

@@ -8,6 +8,24 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-18
+
+A minor release: rate limits on alert budgets change behaviour (an `rpm` or `tpm` breach on an `action: alert` budget no longer denies and sends an alert email instead), notify sends that new email, and `RunningSpend` rows gain three optional attributes. No configuration is needed to upgrade. Read the upgrade note under Fixed for budgets an earlier Budgets page saved, and the Known limits.
+
+### Fixed
+
+- A budget stored with `action: alert` that has `rpm` or `tpm` limits no longer gets a deny when a rate limit is reached, whatever its thresholds, except the manifest case below. No other budget shape changes. A `block` threshold on such a budget still denies on dollars once spend reaches it (reason `usd`). Enforcement now counts the rate breach in `AlertOnlyBreaches`, logs `Alert-only budget breached` with the breached budget's `target` and the `reason` (`rpm` or `tpm`), and then evaluates the `<dimension>#*` wildcard budget. Unless another budget reached its deny path, it records the breach on the spend row once, so once per model or profile per period, and notify sends one alert email for it ("Bedrock rate limit reached (alert only)", or "Bedrock token rate reached (alert only)" for `tpm`). The email goes to the mapped user if their threshold floor is 100 or lower, or, for a principal with no mapped user, to the ops-fallback mailbox when one is configured (not for identity-lens rows). For manifest users: a manifest entry whose `thresholds` have no `block` step is stored as `action: alert`, so its rate limits stop denying. One exception keeps its rate deny: a manifest entry with no `thresholds`, which the manifest also stores as `action: alert`. `action: deny` budgets, including those with warn-only thresholds and default budgets, rate-deny as before (see the upgrade note below for rows an earlier Budgets page already saved as `alert`). A deny that an earlier version attached to an alert budget stays until the period rollover or an admin release.
+- Editing a budget on the Budgets page now sends only the fields the admin changed, so saving never rewrites a stored field as a side effect; a save with no change leaves the stored budget as it was, apart from `updatedAt`. The page used to send every field on each save and re-derive `action` from the thresholds: a stored `deny` budget without a `block` step (a default budget made from warn-only default thresholds, or an API budget with warn-only thresholds) was saved as `alert`, an API `alert` budget with a `block` step was saved as `deny`, a row stored with no thresholds got the default thresholds written onto it, a missing `window` was written as `monthly`, and the dollar limit was rounded to cents. `action` now changes only when the admin adds or removes the `block` step or turns unlimited on or off.
+- Upgrade note: a budget that an earlier version's Budgets page already saved keeps what it saved. A default or API `deny` budget without a `block` step that was edited there is stored as `alert`, so after this upgrade its rate limits stop denying; set `action: deny` with `PUT /admin/budget` to restore the rate deny. A manifest entry with no thresholds that was edited there has thresholds stored; re-apply the manifest to restore its rate deny. To find these rows in the `Budgets` table, look for `source: default` with `action: alert`, rows you created through the API as `deny` that now read `alert`, and `source: manifest` rows with thresholds the manifest does not list.
+
+### Changed
+
+- `RunningSpend` rows gain three optional attributes for the rate alert email: `rateAlertReason` and `rateAlertMetric`, written by enforcement, and `rateAlertNotified`, notify's claim before the send. Rows written by earlier versions have none of them. Enforcement does not re-evaluate a write that changes only these, and notify skips its own `rateAlertNotified` writes.
+
+### Known limits
+
+- Rate limits (`rpm`, `tpm`) on identity-lens budgets (`principal#sso-user#<email>`, `principal#sourceIdentity#<value>`) never trigger: the meter counts requests in `RateCounters` only under the role principal, so enforcement reads no requests for the lens principal. Do not rely on them yet. A rate limit on the role's own budget does count, but its deny applies to every user of the role.
+
 ## [1.7.0] - 2026-12-18
 
 A minor release: it adds a metric and an alarm, and new attributes on `RunningSpend` rows, alongside bug fixes in rate limiting, default budgets and notify email. No configuration or operator action is needed to upgrade. The behaviour an operator will notice is listed under Changed and Known limits.
@@ -263,7 +281,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.8.0
 [1.7.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.7.0
 [1.6.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.6.0
 [1.5.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.5.0

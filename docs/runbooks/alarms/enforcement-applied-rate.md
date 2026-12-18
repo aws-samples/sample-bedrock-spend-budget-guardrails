@@ -112,7 +112,7 @@ For a fleet-wide bad enforcement, the blunt instrument is an on-demand `period-r
 
 ### Cause 1 / 5 — misconfigured (wildcard) budget
 
-Raise the limit, narrow the target, or set `action: alert` so the budget meters and notifies without denying. An alert-only budget emits `AlertOnlyBreaches` instead of `EnforcementApplied`, so it can't trip this alarm.
+Raise the limit, narrow the target, or set `action: alert` and remove any `block` threshold so the budget meters and notifies without denying (a `block` threshold still denies on dollars). A manifest entry with no thresholds is already stored as `alert` but still rate-denies; give it warn-only `thresholds` in the manifest instead. An alert-only budget emits `AlertOnlyBreaches` instead of `EnforcementApplied`, so it can't trip this alarm.
 
 ### Cause 2 — metering inflation
 

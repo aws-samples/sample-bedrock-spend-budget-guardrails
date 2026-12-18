@@ -74,6 +74,7 @@ Bare ARNs (`arn:aws:iam::…`) get the `principal#` prefix to match what the met
 - `unlimited: true` budgets cannot have a `block` threshold (warn-only thresholds are fine for spend visibility).
 - `window` must be one of `monthly | weekly | daily | 5h`.
 - `thresholds` must be strictly-increasing percentages with at most one `block`, which must be the last entry.
+- An entry is stored as `action: deny` when its `thresholds` have a `block` step, and as `action: alert` otherwise (also when it has no `thresholds`). An `alert` entry never gets a dollar deny. Its `rpm`/`tpm` limits never deny either, except on an entry with no `thresholds` at all, whose rate limits still deny. That exception holds while the stored row has no thresholds: saving the row from the Budgets page without changing its thresholds keeps it, and so does `PUT /admin/budget` with `action: alert`. Once thresholds are stored on the row (edited on the Budgets page or sent through the API), its rate limits follow its stored `action`, until the next apply rewrites the entry. To make an entry's rate limits alert-only, give it warn-only `thresholds` in the manifest.
 
 ## CLI: `scripts/apply-budgets.ts`
 

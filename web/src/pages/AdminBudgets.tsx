@@ -460,6 +460,7 @@ const BudgetModal = ({
     ];
   };
   const [thresholds, setThresholds] = useState<Threshold[]>(defaultThresholds(existing));
+
   const windowLabels: Record<BudgetWindow, string> = {
     monthly: 'Monthly (1st of month, 00:00 UTC)',
     weekly: 'Weekly (Mondays, 00:00 UTC)',
@@ -493,6 +494,21 @@ const BudgetModal = ({
 
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState<string | undefined>();
+
+  // What the form opened with. An edit sends only the fields that differ.
+  const [initial] = useState(() => {
+    const opened = defaultThresholds(existing);
+    return {
+      limitStr: existing ? existing.limitUsd.toFixed(2) : '1.00',
+      unlimited: Boolean(existing?.unlimited),
+      thresholds: JSON.stringify(opened),
+      block: opened.some((t) => t.action === 'block'),
+      window: (existing?.window ?? 'monthly') as BudgetWindow,
+      rpmStr: existing?.rpm != null ? String(existing.rpm) : '',
+      tpmStr: existing?.tpm != null ? String(existing.tpm) : '',
+      rateWindow: String(existing?.rateWindowSeconds ?? 60),
+    };
+  });
 
   const validate = (list: Threshold[]): string | undefined => {
     if (list.length === 0) return 'At least one threshold is required.';
@@ -559,27 +575,45 @@ const BudgetModal = ({
         setSubmitting(false);
         return;
       }
-      const body = {
-        principal,
-        target: target.startsWith('model#') || target.startsWith('profile#') ? target : `model#${target}`,
-        limitUsd: Number(limitStr),
-        // Legacy `action` is derived from whether a block threshold exists,
-        // for back-compat with any consumer still reading the old field.
-        action: (unlimited || !block ? 'alert' : 'deny') as 'deny' | 'alert',
-        thresholds: unlimited ? thresholds.filter((t) => t.action !== 'block') : thresholds,
-        window: windowSel.value,
-        unlimited,
-        enabled: existing?.enabled ?? true,
-        rpm: rpmVal,
-        tpm: tpmVal,
-        rateWindowSeconds: hasRate
-          ? (Number(rateWindowSel.value) as RateWindowSeconds)
-          : (isEdit ? null : undefined),
-      };
+      // `action` is derived from whether a block threshold exists. It also
+      // decides whether rpm/tpm deny.
+      const derivedAction = (unlimited || !block ? 'alert' : 'deny') as 'deny' | 'alert';
+      const rateWindowSeconds = hasRate
+        ? (Number(rateWindowSel.value) as RateWindowSeconds)
+        : (isEdit ? null : undefined);
       if (isEdit && existing) {
-        await api.updateBudget(config, existing.principal, existing.target, body);
+        // An edit sends only the fields the admin changed, so saving never
+        // rewrites a stored field as a side effect: not `action` (which
+        // decides whether rate limits deny), not thresholds on a row stored
+        // with none, not the window, and not the limit's rounding. `action`
+        // changes only when the admin adds or removes the Block step or
+        // toggles unlimited. The API keeps every field the body leaves out.
+        const changes: Partial<Omit<BudgetRow, 'principal' | 'target'>> = {};
+        if (limitStr !== initial.limitStr) changes.limitUsd = Number(limitStr);
+        if (unlimited !== initial.unlimited) changes.unlimited = unlimited;
+        if (JSON.stringify(thresholds) !== initial.thresholds) changes.thresholds = thresholds;
+        if (Boolean(block) !== initial.block || unlimited !== initial.unlimited) changes.action = derivedAction;
+        if (windowSel.value !== initial.window) changes.window = windowSel.value;
+        if (rpmStr !== initial.rpmStr) changes.rpm = rpmVal;
+        if (tpmStr !== initial.tpmStr) changes.tpm = tpmVal;
+        if (rpmStr !== initial.rpmStr || tpmStr !== initial.tpmStr || rateWindowSel.value !== initial.rateWindow) {
+          changes.rateWindowSeconds = rateWindowSeconds;
+        }
+        await api.updateBudget(config, existing.principal, existing.target, changes);
       } else {
-        await api.createBudget(config, body);
+        await api.createBudget(config, {
+          principal,
+          target: target.startsWith('model#') || target.startsWith('profile#') ? target : `model#${target}`,
+          limitUsd: Number(limitStr),
+          action: derivedAction,
+          thresholds: unlimited ? thresholds.filter((t) => t.action !== 'block') : thresholds,
+          window: windowSel.value,
+          unlimited,
+          enabled: true,
+          rpm: rpmVal,
+          tpm: tpmVal,
+          rateWindowSeconds,
+        });
       }
       await onSaved();
     } catch (e) {
@@ -707,7 +741,7 @@ const BudgetModal = ({
               <SpaceBetween size="m">
                 <FormField
                   label="Requests per window"
-                  description="Maximum requests this principal can make in the sliding window before BBG attaches a deny policy. Leave blank for no RPM limit."
+                  description="Maximum requests this principal can make in the sliding window before BBG attaches a deny policy. A budget saved as alert (its thresholds have no Block step when it is created) never denies on a rate breach and sends one alert email per model or profile per period instead; a manifest entry with no thresholds still denies. Leave blank for no RPM limit."
                 >
                   <Input
                     type="number"
@@ -718,7 +752,7 @@ const BudgetModal = ({
                 </FormField>
                 <FormField
                   label="Tokens per window"
-                  description="Maximum tokens (input + output combined) per sliding window. Catches context-stuffing and prompt-caching loops that pure RPM can miss. Leave blank for no TPM limit."
+                  description="Maximum tokens (input + output combined) per sliding window. Catches context-stuffing and prompt-caching loops that pure RPM can miss. Same rule as RPM for a budget saved as alert. Leave blank for no TPM limit."
                 >
                   <Input
                     type="number"

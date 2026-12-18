@@ -98,6 +98,7 @@ const NOTIFY_OWN_ATTRS = new Set([
   'lastNotifiedThreshold',
   'enforcementNotifiedSeq',
   'enforcementNotifiedTo',
+  'rateAlertNotified',
 ]);
 
 const changesOnlyNotifyAttrs = (
@@ -149,6 +150,12 @@ interface SpendRow {
   enforcementMetric?: { value: number; limit: number; windowSeconds?: number };
   /** identity-lens rows (per-identity view of a role's spend). */
   identityLens?: 'sso-user' | 'source-identity';
+  /** Set by enforcement when an alert budget's rpm/tpm limit is reached (no deny). */
+  rateAlertReason?: 'rpm' | 'tpm';
+  /** Value/limit/window snapshot of that rate breach. */
+  rateAlertMetric?: { value: number; limit: number; windowSeconds?: number };
+  /** Claimed by notify before it sends the rate alert email. */
+  rateAlertNotified?: boolean;
 }
 
 /**
@@ -472,6 +479,106 @@ const releaseThresholdClaim = async (
  * handler fails the invocation so the stream redelivers the record.
  */
 class EnforcementEmailError extends AggregateError {}
+
+/**
+ * Alert email for an alert budget's rpm/tpm breach. Enforcement marks the
+ * row (rateAlertReason) once per period instead of denying. notify claims
+ * rateAlertNotified before the send, so one record sends it, and gives the
+ * claim back when the send fails for a reason a retry can fix, so the row's
+ * next metered write tries again. It goes to the mapped user when they get
+ * budget-warning emails at all (threshold floor 100 or lower), else to the
+ * ops fallback mailbox for a principal with no mapped user.
+ */
+const handleRateAlert = async (row: SpendRow): Promise<void> => {
+  const reason = row.rateAlertReason;
+  const metric = row.rateAlertMetric;
+  if (!reason || !metric || row.rateAlertNotified) return;
+  const claimed = await ddb
+    .send(
+      new UpdateCommand({
+        TableName: RUNNING_SPEND_TABLE,
+        Key: { principal: row.principal, sk: row.sk },
+        UpdateExpression: 'SET rateAlertNotified = :t',
+        ConditionExpression: 'attribute_exists(rateAlertReason) AND attribute_not_exists(rateAlertNotified)',
+        ExpressionAttributeValues: { ':t': true },
+      }),
+    )
+    .then(
+      () => true,
+      (err) => {
+        if ((err as { name?: string }).name !== 'ConditionalCheckFailedException') throw err;
+        return false;
+      },
+    );
+  if (!claimed) return;
+
+  try {
+    const user = await userFor(row.principal);
+    const friendlyTarget = formatTarget(row.target ?? '');
+    const window = metric.windowSeconds ?? 60;
+    const what = reason === 'tpm' ? 'token throughput' : 'request rate';
+    const kind = reason === 'tpm' ? 'token rate' : 'rate limit';
+    const measured =
+      reason === 'tpm'
+        ? `  Tokens:   ${metric.value} in the last ${window}s (input + output combined)\n`
+        : `  Requests: ${metric.value} in the last ${window}s\n`;
+    const facts =
+      measured + `  Limit:    ${metric.limit} in the same window\n` + `  Principal: ${row.principal}\n`;
+    const note =
+      `This budget's rate limit is alert-only: reaching it attaches no deny policy. ` +
+      `This email is sent once per model or profile per budget period.`;
+    if (user) {
+      if (user.prefs.thresholdFloor > 100) {
+        logger.info('user opted out of budget-warning emails; rate alert skipped', { principal: row.principal });
+        metrics.addMetric('NotifyOptedOut', MetricUnit.Count, 1);
+        return;
+      }
+      const appLink = APP_URL ? `\n\nView details: ${APP_URL}/me/spend` : '';
+      await sendEmail({
+        toEmail: user.email,
+        subject: `[BBG ${STAGE_PREFIX}] Bedrock ${kind} reached (alert only): ${friendlyTarget}`,
+        bodyText:
+          `Your Bedrock ${what} on ${friendlyTarget} reached the configured limit:\n\n` +
+          `${facts}\n${note}${appLink}`,
+      });
+      metrics.addMetric('NotifyThreshold', MetricUnit.Count, 1);
+      return;
+    }
+    metrics.addMetric('NotifyUnmappedPrincipal', MetricUnit.Count, 1);
+    if (!OPS_FALLBACK || row.identityLens) return;
+    const adminLink = APP_URL ? `\n\nReview on the Budgets page: ${APP_URL}/budgets` : '';
+    await sendEmail({
+      toEmail: OPS_FALLBACK,
+      subject: `[BBG ${STAGE_PREFIX}] [ops] Bedrock ${kind} reached (alert only): ${friendlyTarget} — ${row.principal}`,
+      bodyText:
+        `An alert-only budget's ${what} limit was reached by a principal with no mapped ` +
+        `operator account, so no user-self email was sent. Routed to the ops fallback mailbox.\n\n` +
+        `  Target:    ${friendlyTarget}\n${facts}  Period:    ${row.period ?? ''}\n\n${note}${adminLink}`,
+    });
+    metrics.addMetric('NotifyOpsFallback', MetricUnit.Count, 1);
+  } catch (err) {
+    if (!isPermanentSesError(err)) {
+      await ddb
+        .send(
+          new UpdateCommand({
+            TableName: RUNNING_SPEND_TABLE,
+            Key: { principal: row.principal, sk: row.sk },
+            UpdateExpression: 'REMOVE rateAlertNotified',
+            ConditionExpression: 'rateAlertNotified = :t',
+            ExpressionAttributeValues: { ':t': true },
+          }),
+        )
+        .catch((releaseErr: unknown) => {
+          logger.warn('could not release the rate alert claim after a failure', {
+            principal: row.principal,
+            sk: row.sk,
+            err: (releaseErr as Error).message,
+          });
+        });
+    }
+    throw err;
+  }
+};
 
 const handleSpendRow = async (row: SpendRow): Promise<void> => {
   if (!row.target || row.target === 'model#*' || row.target === 'profile#*') return;
@@ -956,6 +1063,17 @@ export const handler = async (event: DynamoDBStreamEvent): Promise<void> => {
     next.streamSequenceNumber = record.dynamodb?.SequenceNumber;
     const createdAt = record.dynamodb?.ApproximateCreationDateTime;
     if (typeof createdAt === 'number') next.streamCreatedAtMs = createdAt * 1000;
+    // The rate alert has its own claim and retries on the row's next write,
+    // so its failure neither stops this record's other emails nor fails
+    // the invocation.
+    await handleRateAlert(next).catch((err: unknown) => {
+      logger.error('rate alert email failed', {
+        err: (err as Error).message,
+        principal: next.principal,
+        sk: next.sk,
+      });
+      metrics.addMetric('NotifyError', MetricUnit.Count, 1);
+    });
     try {
       await handleSpendRow(next);
     } catch (err) {

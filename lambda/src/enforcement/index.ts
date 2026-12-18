@@ -65,6 +65,8 @@ interface BudgetRow {
   tpm?: number;
   /** BBG-RATELIMITS — sliding window length (60, 300, or 900 seconds). */
   rateWindowSeconds?: RateWindowSeconds;
+  /** `manifest` for rows written by POST /admin/budgets:apply, `default` for materialized defaults. */
+  source?: string;
 }
 
 interface SpendRow {
@@ -74,6 +76,8 @@ interface SpendRow {
   period: string;
   target: string;
   enforcementPolicyArn?: string;
+  /** Set once per row when an alert budget's rpm/tpm limit is reached; notify emails it. */
+  rateAlertReason?: 'rpm' | 'tpm';
   /** Identity-lens rows (G1): when set, this row is the per-identity view
    *  of a role's spend. Enforcement attaches the deny to `issuerPrincipal`
    *  (the role) scoped to just this identity via aws:userid / aws:SourceIdentity.
@@ -461,6 +465,45 @@ const evaluateRateLimits = async (
   return undefined;
 };
 
+type RateBreach = NonNullable<Awaited<ReturnType<typeof evaluateRateLimits>>>;
+
+/**
+ * An alert budget never denies on a rate breach. A manifest entry with no
+ * thresholds is stored as `action: alert` only because the manifest maps
+ * "no block step" to alert, not because anyone chose alert, so it keeps
+ * the rate deny it had before.
+ */
+const isAlertForRateLimits = (budget: BudgetRow): boolean =>
+  budget.action === 'alert' && !(budget.source === 'manifest' && !budget.thresholds?.length);
+
+/**
+ * Record an alert budget's rate breach on the spend row, once per row (rows
+ * are per period), so notify sends the alert email. Skipped on a row that is
+ * already denied (another budget's deny) or in a closed period. Best effort:
+ * the row's next metered write tries again.
+ */
+const markRateAlert = async (row: SpendRow, breach: RateBreach): Promise<void> => {
+  if (row.rateAlertReason || row.enforcementPolicyArn || isClosedPeriod(row.period)) return;
+  try {
+    await ddb.send(
+      new UpdateCommand({
+        TableName: RUNNING_SPEND_TABLE,
+        Key: { principal: row.principal, sk: row.sk },
+        UpdateExpression: 'SET rateAlertReason = :r, rateAlertMetric = :m',
+        ConditionExpression: 'attribute_not_exists(rateAlertReason) AND attribute_not_exists(enforcementPolicyArn)',
+        ExpressionAttributeValues: { ':r': breach.reason, ':m': breach.metric },
+      }),
+    );
+  } catch (err) {
+    if ((err as { name?: string }).name === 'ConditionalCheckFailedException') return;
+    logger.warn('Could not record the alert-only rate breach on the spend row', {
+      principal: row.principal,
+      sk: row.sk,
+      err: (err as Error).message,
+    });
+  }
+};
+
 const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
   // Look up both an exact-target budget and the wildcard fallback.
   const targetParts = row.target.split('#');
@@ -470,6 +513,8 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
     fetchBudget(row.principal, wildcard),
   ]);
 
+  // An alert budget's rate breach, recorded after the loop (see the end).
+  let alertBreach: RateBreach | undefined;
   for (const budget of [exact, wild]) {
     if (!budget?.enabled) continue;
     if (budget.unlimited) {
@@ -508,6 +553,32 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
 
     const thresholds = resolveThresholds(budget);
     const blockTh = blockThreshold(thresholds);
+
+    // A `block` threshold on an alert budget still denies on dollars: once
+    // spend has reached it, drop the rate breach so the USD path below
+    // denies with reason `usd`.
+    if (
+      rateBreach &&
+      isAlertForRateLimits(budget) &&
+      blockTh &&
+      budget.limitUsd > 0 &&
+      row.spendUsd >= budget.limitUsd * (blockTh.at / 100)
+    ) {
+      rateBreach = undefined;
+    }
+    if (rateBreach && isAlertForRateLimits(budget)) {
+      // An alert budget's rpm/tpm breach attaches no deny; notify sends
+      // the alert email. A deny budget rate-denies whatever its thresholds.
+      metrics.addMetric('AlertOnlyBreaches', MetricUnit.Count, 1);
+      logger.info('Alert-only budget breached', {
+        principal: row.principal,
+        target: budget.target,
+        rowTarget: row.target,
+        reason: rateBreach.reason,
+      });
+      alertBreach ??= rateBreach;
+      continue;
+    }
 
     if (!rateBreach) {
       // No rate breach: fall through to the existing USD path.
@@ -756,6 +827,9 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
     }
     return;
   }
+  // Reached only when neither budget took the deny path, so the alert
+  // email never goes out beside another budget's deny on this row.
+  if (alertBreach) await markRateAlert(row, alertBreach);
 };
 
 /**
@@ -771,6 +845,9 @@ const BOOKKEEPING_ATTRS = new Set([
   'lastNotifiedThreshold',
   'enforcementNotifiedSeq',
   'enforcementNotifiedTo',
+  'rateAlertReason',
+  'rateAlertMetric',
+  'rateAlertNotified',
 ]);
 
 /** True when the write changed nothing outside BOOKKEEPING_ATTRS. */

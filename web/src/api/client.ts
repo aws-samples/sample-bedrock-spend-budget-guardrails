@@ -365,7 +365,8 @@ export const api = {
     config: BbgConfig,
     principal: string,
     target: string,
-    body: Omit<BudgetRow, 'enabled'> & { enabled?: boolean },
+    // Only the fields to change; the API keeps every field the body leaves out.
+    body: Partial<Omit<BudgetRow, 'principal' | 'target'>>,
   ) => request<BudgetRow>(config, 'PUT', `/admin/budget?${budgetQs(principal, target)}`, body),
   deleteBudget: (config: BbgConfig, principal: string, target: string) =>
     request<void>(config, 'DELETE', `/admin/budget?${budgetQs(principal, target)}`),

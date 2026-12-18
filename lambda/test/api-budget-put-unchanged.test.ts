@@ -50,6 +50,8 @@ const SHAPES: Record<string, Record<string, unknown>> = {
   'manifest-warn-only': { limitUsd: 5, action: 'alert', enabled: true, rpm: 2, thresholds: warnOnly, source: 'manifest' },
   'manifest-with-block': { limitUsd: 5, action: 'deny', enabled: true, rpm: 2, thresholds: withBlock, source: 'manifest' },
   unlimited: { limitUsd: 0, action: 'alert', enabled: true, unlimited: true },
+  'unlimited-deny': { limitUsd: 0, action: 'deny', enabled: true, unlimited: true },
+  'unlimited-no-action': { limitUsd: 0, enabled: true, unlimited: true },
   'full-rate-and-condition': {
     limitUsd: 10, action: 'deny', enabled: true, thresholds: withBlock, window: 'weekly',
     rpm: 20, tpm: 5000, rateWindowSeconds: 300, condition: { tagKey: 'team', tagValue: 'ml' },

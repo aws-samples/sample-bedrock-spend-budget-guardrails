@@ -41,6 +41,7 @@ import {
   validateThresholds,
 } from '../../shared/thresholds.js';
 import { Window, WINDOWS, isClosedPeriod } from '../../shared/period.js';
+import { stampedBudgetTarget } from '../../shared/policies.js';
 import {
   DEFAULTS_PRINCIPAL,
   DEFAULTS_TARGET,
@@ -671,6 +672,13 @@ export const handler = async (
     // deny has no time condition, so it blocks too: releasing only one row
     // would report success while another deny stays attached.
     // Read every page: DynamoDB stops a page after 1 MB, before the filter.
+    //
+    // A `<dimension>#*` wildcard budget has no spend row of its own: its deny
+    // sits on the concrete row it breached (`model#<id>`), named after the
+    // wildcard. So for a wildcard target, read the dimension's stamped rows
+    // and keep those whose deny is the wildcard's (stampedBudgetTarget);
+    // a deny an exact budget put on the same row is left alone.
+    const wildcard = target.endsWith('#*');
     const findStampedRows = async (): Promise<Record<string, unknown>[]> => {
       const found: Record<string, unknown>[] = [];
       let cursor: Record<string, unknown> | undefined;
@@ -679,15 +687,17 @@ export const handler = async (
           new QueryCommand({
             TableName: RUNNING_SPEND_TABLE,
             KeyConditionExpression: 'principal = :p',
-            FilterExpression: 'target = :t AND attribute_exists(enforcementPolicyArn)',
-            ExpressionAttributeValues: { ':p': principal, ':t': target },
+            FilterExpression: wildcard
+              ? 'begins_with(target, :t) AND attribute_exists(enforcementPolicyArn)'
+              : 'target = :t AND attribute_exists(enforcementPolicyArn)',
+            ExpressionAttributeValues: { ':p': principal, ':t': wildcard ? target.slice(0, -1) : target },
             ExclusiveStartKey: cursor,
           }),
         );
         found.push(...(page.Items ?? []));
         cursor = page.LastEvaluatedKey as Record<string, unknown> | undefined;
       } while (cursor);
-      return found;
+      return wildcard ? found.filter((row) => stampedBudgetTarget(row) === target) : found;
     };
     const stamped = await findStampedRows();
     if (stamped.length === 0) {

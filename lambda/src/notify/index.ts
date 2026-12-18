@@ -501,16 +501,25 @@ const handleRateAlert = async (row: SpendRow): Promise<void> => {
         UpdateExpression: 'SET rateAlertNotified = :t',
         ConditionExpression: 'attribute_exists(rateAlertReason) AND attribute_not_exists(rateAlertNotified)',
         ExpressionAttributeValues: { ':t': true },
+        ReturnValues: 'ALL_NEW',
       }),
     )
     .then(
-      () => true,
+      (out) => ({ denied: Boolean(row.enforcementPolicyArn || out.Attributes?.enforcementPolicyArn) }),
       (err) => {
         if ((err as { name?: string }).name !== 'ConditionalCheckFailedException') throw err;
-        return false;
+        return undefined;
       },
     );
   if (!claimed) return;
+  // A row with a deny on it (in this record's image or on the live row the
+  // claim returned) gets the "access blocked" email; an alert saying no deny
+  // was attached would contradict it. The claim is kept, so the alert is
+  // dropped for this row, not sent later when the deny is released.
+  if (claimed.denied) {
+    logger.info('rate alert skipped: the row has a deny on it', { principal: row.principal, sk: row.sk });
+    return;
+  }
 
   try {
     const user = await userFor(row.principal);

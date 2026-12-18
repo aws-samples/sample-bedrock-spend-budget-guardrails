@@ -44,10 +44,13 @@ const ddbSend = vi.fn(async (cmd: unknown) => {
     const row = rows.get(String(cmd.input.Key?.principal)) ?? {};
     updates.push(String(UpdateExpression));
     if (UpdateExpression === 'SET rateAlertNotified = :t') {
-      expect(ConditionExpression).toBe('attribute_exists(rateAlertReason) AND attribute_not_exists(rateAlertNotified)');
+      // Evaluate the condition the code sends, like DynamoDB would.
+      const cond = String(ConditionExpression);
+      expect(cond).toContain('attribute_exists(rateAlertReason) AND attribute_not_exists(rateAlertNotified)');
       if (!row.rateAlertReason || row.rateAlertNotified) throw conditionFailed();
+      if (cond.includes('attribute_not_exists(enforcementPolicyArn)') && row.enforcementPolicyArn) throw conditionFailed();
       row.rateAlertNotified = true;
-      return {};
+      return cmd.input.ReturnValues === 'ALL_NEW' ? { Attributes: { ...row } } : {};
     }
     if (UpdateExpression === 'REMOVE rateAlertNotified') {
       if (row.rateAlertNotified !== true) throw conditionFailed();
@@ -249,6 +252,56 @@ describe('notify rate alert email (alert budget, rpm/tpm reached, no deny)', () 
     ]);
     expect(ddbSend).not.toHaveBeenCalled();
     expect(sent).toEqual([]);
+  });
+
+  it('sends no alert for a record whose row another budget has denied', async () => {
+    const deny = 'arn:aws:iam::111122223333:policy/bbg-deny-abc-2026-05';
+    const base = { principal: ALICE, sk: SK, target: TARGET, period: PERIOD, spendUsd: 0.02, ...MARK };
+    rows.set(ALICE, { ...base, enforcementPolicyArn: deny });
+    await run([
+      {
+        eventName: 'MODIFY',
+        dynamodb: {
+          OldImage: marshall({ ...base, enforcementPolicyArn: deny }),
+          NewImage: marshall({ ...base, enforcementPolicyArn: deny, spendUsd: 0.03 }),
+        },
+      },
+    ]);
+    expect(sent.filter((m) => m.subject.includes('alert only'))).toEqual([]);
+    // The claim is taken, so the alert is dropped, not sent later.
+    expect(rows.get(ALICE)!.rateAlertNotified).toBe(true);
+  });
+
+  it('sends no alert when the deny lands on the live row after the record was written', async () => {
+    const record = markRecord(ALICE);
+    // The record's image predates the deny; the live row has it.
+    rows.get(ALICE)!.enforcementPolicyArn = 'arn:aws:iam::111122223333:policy/bbg-deny-abc-2026-05';
+    await run([record]);
+    expect(sent.filter((m) => m.subject.includes('alert only'))).toEqual([]);
+    expect(rows.get(ALICE)!.rateAlertNotified).toBe(true);
+  });
+
+  it('does not send the dropped alert when the deny is released later', async () => {
+    const deny = 'arn:aws:iam::111122223333:policy/bbg-deny-abc-2026-05';
+    const record = markRecord(ALICE);
+    rows.get(ALICE)!.enforcementPolicyArn = deny;
+    await run([record]);
+    // The release clears the stamp: a MODIFY record whose new image has the
+    // marker, the claim, and no stamp.
+    const denied = { ...rows.get(ALICE)! };
+    delete rows.get(ALICE)!.enforcementPolicyArn;
+    const released = { ...rows.get(ALICE)! };
+    await run([
+      {
+        eventName: 'MODIFY',
+        dynamodb: {
+          OldImage: marshall(denied, { removeUndefinedValues: true }),
+          NewImage: marshall(released, { removeUndefinedValues: true }),
+        },
+      },
+      meterRecord(ALICE),
+    ]);
+    expect(sent.filter((m) => m.subject.includes('alert only'))).toEqual([]);
   });
 
   it('sends nothing for a row with no marker', async () => {

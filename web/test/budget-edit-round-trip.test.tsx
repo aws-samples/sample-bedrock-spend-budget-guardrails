@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { AdminBudgets } from '../src/pages/AdminBudgets';
 import { api, type BudgetRow } from '../src/api/client';
 import type { BbgConfig } from '../src/config';
+import createWrapper from '@cloudscape-design/components/test-utils/dom';
 
 // The Budgets page never changes a stored field as a side effect. An edit
 // sends only the fields the admin changed, so saving any budget unchanged
@@ -43,6 +44,9 @@ const SHAPES: Record<string, Omit<BudgetRow, 'principal' | 'target'> & Record<st
   'manifest-warn-only': { limitUsd: 5, action: 'alert', enabled: true, rpm: 2, thresholds: warnOnly, source: 'manifest' },
   'manifest-with-block': { limitUsd: 5, action: 'deny', enabled: true, rpm: 2, thresholds: withBlock, source: 'manifest' },
   unlimited: { limitUsd: 0, action: 'alert', enabled: true, unlimited: true },
+  // API-only shapes: unlimited stored as deny, or with no action at all.
+  'unlimited-deny': { limitUsd: 0, action: 'deny', enabled: true, unlimited: true },
+  'unlimited-no-action': { limitUsd: 0, enabled: true, unlimited: true } as never,
   'full-rate-and-condition': {
     limitUsd: 10, action: 'deny', enabled: true, thresholds: withBlock, window: 'weekly',
     rpm: 20, tpm: 5000, rateWindowSeconds: 300, condition: { tagKey: 'team', tagValue: 'ml' },
@@ -110,6 +114,44 @@ describe('an explicit change sends only that change', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Block @100 only' })),
     );
     expect(body).toEqual({ thresholds: [{ at: 100, action: 'block' }] });
+  });
+
+  it('a new dollar limit on a manifest entry with no thresholds sends only limitUsd', async () => {
+    const body = await saveEdit(rowFor('manifest-no-thresholds'), () => {
+      fireEvent.change(screen.getByDisplayValue('5.00'), { target: { value: '7.00' } });
+    });
+    expect(body).toEqual({ limitUsd: 7 });
+  });
+
+  it('a window-only change on a row with no rpm or tpm sends the new window', async () => {
+    const body = await saveEdit(rowFor('window-without-rate'), () => {
+      const select = createWrapper(document.body)
+        .findAllSelects()
+        .find((s) => s.findTrigger().getElement().textContent?.includes('15 minutes'));
+      expect(select).toBeTruthy();
+      select!.openDropdown();
+      select!.selectOptionByValue('300');
+    });
+    expect(body).toEqual({ rateWindowSeconds: 300 });
+  });
+
+  it('turning unlimited off on an API unlimited deny row keeps it a deny budget', async () => {
+    const body = await saveEdit(rowFor('unlimited-deny'), () => {
+      // The checkbox whose label is "Unlimited (no enforcement)", inside the edit dialog.
+      let el: HTMLElement | null = within(screen.getByRole('dialog')).getByText('Unlimited (no enforcement)');
+      while (el && !el.querySelector('input[type="checkbox"]')) el = el.parentElement;
+      const box = el?.querySelector('input[type="checkbox"]');
+      expect(box).toBeTruthy();
+      fireEvent.click(box as HTMLElement);
+    });
+    expect(body).toEqual({ unlimited: false, action: 'deny' });
+  });
+
+  it('clearing only rpm while tpm stays keeps the window', async () => {
+    const body = await saveEdit(rowFor('full-rate-and-condition'), () => {
+      fireEvent.change(screen.getByDisplayValue('20'), { target: { value: '' } });
+    });
+    expect(body).toEqual({ rpm: null, rateWindowSeconds: 300 });
   });
 
   it('clearing the rpm limit sends rpm null and clears the window', async () => {

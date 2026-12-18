@@ -4,6 +4,7 @@ import { ddb } from '../../shared/ddb.js';
 import { periodFor, WINDOWS, type Window } from '../../shared/period.js';
 import { callerPrincipalKey, callerScope, json, requireAdmin, scopeAllows } from '../../shared/api.js';
 import { accountFromPrincipal } from '../../shared/iam-cross-account.js';
+import { stampedBudgetTarget } from '../../shared/policies.js';
 
 const RUNNING_SPEND_TABLE = process.env.RUNNING_SPEND_TABLE!;
 
@@ -116,6 +117,10 @@ const flatten = (items: SpendRow[]) =>
     // a generic "Enforced (deny)".
     enforcementReason: it.enforcementReason,
     enforcementMetric: it.enforcementMetric,
+    // The budget whose deny is on the row: its own target, or the
+    // `<dimension>#*` wildcard, so the Budgets page can show the wildcard
+    // budget as enforced and offer its Release.
+    enforcementTarget: stampedBudgetTarget(it),
     // identity-lens rows (principal#sso-user# / #sourceIdentity#):
     // the per-identity view of a role's spend. The SPA EXCLUDES these from
     // aggregates (they duplicate the primary role row's dollars) and shows

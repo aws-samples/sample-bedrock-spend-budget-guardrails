@@ -114,17 +114,23 @@ export const AdminBudgets = ({
     return budgets.map((b) => {
       // Match only within this budget's window; the same principal and target
       // can also have a monthly accumulator or history from a prior window.
-      const match = spendByWindow[b.window ?? 'monthly']?.find(
+      const inWindow = spendByWindow[b.window ?? 'monthly'];
+      const match = inWindow?.find(
         (s) => s.principal === b.principal && (s.target === b.target || s.sk.endsWith(`#${b.target}`)),
       );
+      // A `<dimension>#*` wildcard has no spend row of its own: its deny sits
+      // on the concrete row it breached, which names it in enforcementTarget.
+      const denied = b.target.endsWith('#*')
+        ? inWindow?.find((s) => s.principal === b.principal && s.enforced && s.enforcementTarget === b.target)
+        : match;
       return {
         ...b,
         spendUsd: match?.spendUsd ?? 0,
-        enforced: match?.enforced ?? false,
+        enforced: denied?.enforced ?? false,
         // BBG-RATELIMITS — surface what triggered the deny so the
         // Status cell can show "Enforced (RPM)" with the metric.
-        enforcementReason: match?.enforcementReason,
-        enforcementMetric: match?.enforcementMetric,
+        enforcementReason: denied?.enforcementReason,
+        enforcementMetric: denied?.enforcementMetric,
       };
     });
   }, [budgets, spendByWindow]);
@@ -545,7 +551,11 @@ const BudgetModal = ({
         return;
       }
     }
-    if (unlimited && thresholds.some((t) => t.action === 'block')) {
+    // Checked only when the save sends the thresholds or unlimited: an edit
+    // that changes neither leaves a stored row's thresholds as they are.
+    const thresholdsOrUnlimitedChanged =
+      !isEdit || JSON.stringify(thresholds) !== initial.thresholds || unlimited !== initial.unlimited;
+    if (unlimited && thresholdsOrUnlimitedChanged && thresholds.some((t) => t.action === 'block')) {
       setErr('Unlimited budgets cannot have a block threshold.');
       setSubmitting(false);
       return;
@@ -596,8 +606,13 @@ const BudgetModal = ({
         if (windowSel.value !== initial.window) changes.window = windowSel.value;
         if (rpmStr !== initial.rpmStr) changes.rpm = rpmVal;
         if (tpmStr !== initial.tpmStr) changes.tpm = tpmVal;
-        if (rpmStr !== initial.rpmStr || tpmStr !== initial.tpmStr || rateWindowSel.value !== initial.rateWindow) {
-          changes.rateWindowSeconds = rateWindowSeconds;
+        // Clearing the last rate limit clears the window with it; otherwise a
+        // changed window (or rate limit) sends the window shown, including a
+        // window-only change on a row with no rpm/tpm.
+        const ratesChanged = rpmStr !== initial.rpmStr || tpmStr !== initial.tpmStr;
+        if (ratesChanged && !hasRate) changes.rateWindowSeconds = null;
+        else if (ratesChanged || rateWindowSel.value !== initial.rateWindow) {
+          changes.rateWindowSeconds = Number(rateWindowSel.value) as RateWindowSeconds;
         }
         await api.updateBudget(config, existing.principal, existing.target, changes);
       } else {

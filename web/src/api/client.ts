@@ -24,6 +24,11 @@ export interface SpendRow {
   /** True when an enforcement deny policy is currently attached. */
   enforced: boolean;
   /**
+   * The budget target whose deny is on the row: the row's own target, or
+   * its `<dimension>#*` wildcard. Absent when the row has no deny.
+   */
+  enforcementTarget?: string;
+  /**
    * BBG-RATELIMITS — what triggered the active enforcement. Set
    * alongside `enforced=true` when the backend stamps a deny policy.
    * Absent / undefined for legacy rows; treat as 'usd' for back-compat.

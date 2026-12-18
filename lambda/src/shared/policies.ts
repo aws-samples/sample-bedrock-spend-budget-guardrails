@@ -177,6 +177,27 @@ export const denyPolicyName = (principal: string, target: string, period: string
 };
 
 /**
+ * Which budget target a spend row's deny stamp belongs to. Enforcement names
+ * the deny after the budget that breached (`denyPolicyName(row.principal,
+ * budget.target, row.period)`), and that budget is the row's own target or its
+ * `<dimension>#*` wildcard, so the policy name tells the two apart. Returns
+ * undefined for a row with no stamp or a name that matches neither.
+ */
+export const stampedBudgetTarget = (row: {
+  principal?: string;
+  target?: string;
+  period?: string;
+  enforcementPolicyArn?: string;
+}): string | undefined => {
+  if (!row.enforcementPolicyArn || !row.principal || !row.target || !row.period) return undefined;
+  const name = row.enforcementPolicyArn.split('/').pop();
+  if (name === denyPolicyName(row.principal, row.target, row.period)) return row.target;
+  const wildcard = `${row.target.split('#')[0]}#*`;
+  if (name === denyPolicyName(row.principal, wildcard, row.period)) return wildcard;
+  return undefined;
+};
+
+/**
  * Parses a canonical principal key back into the IAM API parameters needed
  * to attach a policy. Returns null for principal types not directly
  * attachable (e.g., session-tag-based federated users — those are gated by

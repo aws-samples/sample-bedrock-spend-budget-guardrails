@@ -101,7 +101,7 @@ The Manifest page in the web app pre-fills the editor with your **current state*
 
 The schema is small enough to give a model in a single prompt. A reasonable workflow:
 
-1. Export the current state via the web app Manifest page or `tsx scripts/apply-budgets.ts -f /dev/null --dry-run` (the API returns `unchanged` for everything that's currently set).
+1. Export the current state via the web app Manifest page or `tsx scripts/apply-budgets.ts -f /dev/null --dry-run` (the API returns `unchanged` for everything that's currently set). The Manifest page export carries every field the apply compares, including `condition`, `rpm`, `tpm` and `rateWindowSeconds` on budgets and the defaults, so applying an unchanged export changes no budget. On an install that has never saved defaults, the export still lists the defaults the API reports, so its first apply writes a defaults row with those values.
 2. Hand the YAML and your goal to the model:
    > *"Here's our current BBG manifest. We're onboarding a new class of 30 students; each gets `arn:aws:iam::…:user/student-<n>` and a $25/week Haiku budget. Output an updated manifest."*
 3. Paste the model's output back into the web app, dry-run, eyeball the diff, apply.

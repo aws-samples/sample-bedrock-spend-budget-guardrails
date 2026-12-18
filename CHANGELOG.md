@@ -8,6 +8,25 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-18
+
+A minor release: rate limits on identity-lens budgets now trigger, so SSO users and source identities with an `rpm` or `tpm` budget (including default budgets materialized with the defaults' rate limits) can now be rate-denied, and the spend API rows gain an `enforcementTarget` field. It also fixes the release of wildcard denies, the Manifest page export and three Budgets page and notify issues. No configuration is needed to upgrade; read the upgrade note under Changed.
+
+### Changed
+
+- Rate limits (`rpm`, `tpm`) on identity-lens budgets (`principal#sso-user#<email>`, `principal#sourceIdentity#<value>`) now trigger. The meter adds each request to `RateCounters` under the lens principal too, when that principal's budget (exact model target, `model#*`, or a default budget materialized with the defaults' rpm/tpm; lens rows exist only for model targets) has a rate limit, so enforcement sees the identity's own request and token counts. A lens request is counted once its CloudTrail identity is joined. A lens budget with `action: deny` is then denied when its rate limit is reached, with the deny attached to the issuer role and scoped to that one identity, like its dollar deny. An `action: alert` lens budget records the breach; the alert email goes to the BBG user the identity maps to (an SSO user's email), and to no one for a source-identity lens or an unmapped identity, since lens rows have no ops-fallback copy. Before this release such limits never triggered (the 1.8.0 Known limits). The role's own budget and bucket are unchanged. Each rate-limited lens adds one more bucket transaction per request (a `MeterDedup` marker and the `ADD`, about 4 write units).
+- A request metered more than a minute after it ran (its CloudTrail join or identity came late) is now counted in the current minute's `RateCounters` bucket instead of its own, so a rate window read after the delay still sees it. An event more than an hour old keeps its own minute. This applies to role and lens buckets.
+- `GET /admin/spend` and `GET /me/spend` rows gain an `enforcementTarget` field: the budget whose deny is on the row, either the row's own target or its `model#*`/`profile#*` wildcard. It is absent when the row has no deny.
+- Upgrade note: default budgets that an earlier version materialized for lens principals already carry the defaults' `rpm`/`tpm`. After this upgrade those identities can be rate-denied with no operator action, also where the role's own budget has no rate limit. To keep a lens identity off rate limits, clear `rpm`/`tpm` on its budget (`PUT /admin/budget` with `"rpm": null, "tpm": null`).
+
+### Fixed
+
+- A wildcard budget's deny (`model#*`, `profile#*`) can be released. Its deny sits on the concrete model or profile row it breached, so `POST /admin/budget/release` with the wildcard target found nothing, and the Budgets page never showed the wildcard budget as enforced. The release now finds the dimension's rows whose deny is the wildcard's and releases those, leaving a deny an exact budget put on a row alone. The Budgets page shows the wildcard budget as enforced, with its Release button, when the denied row is in the wildcard's own budget window. A wildcard deny attached by an earlier version is found the same way.
+- The Manifest page export now includes each budget's `condition`, `rpm`, `tpm` and `rateWindowSeconds`, and the defaults' `rpm`, `tpm` and `rateWindowSeconds`. An unlimited budget's `rpm`/`tpm` are left out: an unlimited budget never enforces them, and the manifest refuses them on an unlimited entry. Before, applying an unchanged export marked every rate-limited or session-tag budget as updated and rewrote it without its rate limits or its condition.
+- The rate alert email for an `action: alert` budget is no longer sent for a row that has a deny on it (another budget's, or the same budget's dollar `block`), including a deny that lands after the breach was recorded. notify still takes the row's alert claim (`rateAlertNotified`), so the alert is dropped for that row and period, not sent later when the deny is released.
+- On the Budgets page, changing only the sliding window of a budget with no `rpm` or `tpm` now saves the new window; it used to clear the stored window.
+- On the Budgets page, an unlimited budget created through the API as `action: deny` or with no `action` can now be saved; the form used to fill in default thresholds with a `block` step and refuse the save.
+
 ## [1.8.0] - 2026-12-18
 
 A minor release: rate limits on alert budgets change behaviour (an `rpm` or `tpm` breach on an `action: alert` budget no longer denies and sends an alert email instead), notify sends that new email, and `RunningSpend` rows gain three optional attributes. No configuration is needed to upgrade. Read the upgrade note under Fixed for budgets an earlier Budgets page saved, and the Known limits.
@@ -281,7 +300,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.9.0
 [1.8.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.8.0
 [1.7.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.7.0
 [1.6.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.6.0

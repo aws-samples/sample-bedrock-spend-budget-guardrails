@@ -59,7 +59,19 @@ const flattenDiff = (r: ApplyResult): DiffRow[] => [
   ...r.diff.removed.map((e) => ({ ...e, change: 'removed' as const })),
 ];
 
-const manifestFromCurrent = (
+/** Rate-limit fields, exported only when set, so a re-apply keeps them. */
+const rateFields = (r: { rpm?: number | null; tpm?: number | null; rateWindowSeconds?: number | null }) => ({
+  ...(typeof r.rpm === 'number' && r.rpm > 0 ? { rpm: r.rpm } : {}),
+  ...(typeof r.tpm === 'number' && r.tpm > 0 ? { tpm: r.tpm } : {}),
+  ...(typeof r.rateWindowSeconds === 'number' ? { rateWindowSeconds: r.rateWindowSeconds } : {}),
+});
+
+/**
+ * The current state as a manifest. It carries every field the apply compares
+ * (limit, window, thresholds, enabled, condition, rpm, tpm, rateWindowSeconds),
+ * so applying an unchanged export changes nothing.
+ */
+export const manifestFromCurrent = (
   budgets: BudgetRow[],
   defaults: DefaultsConfig | undefined,
 ): string => {
@@ -73,6 +85,7 @@ const manifestFromCurrent = (
           limitUsd: Number(defaults.limitUsd ?? 0),
           window: defaults.window ?? 'monthly',
           thresholds: defaults.thresholds ?? [],
+          ...rateFields(defaults),
         }
       : undefined,
     budgets: budgets.map((b) => ({
@@ -84,6 +97,10 @@ const manifestFromCurrent = (
       window: b.window ?? 'monthly',
       ...(b.thresholds && b.thresholds.length > 0 ? { thresholds: b.thresholds } : {}),
       enabled: b.enabled,
+      ...(b.condition ? { condition: { tagKey: b.condition.tagKey, tagValue: b.condition.tagValue } } : {}),
+      // An unlimited budget never enforces its rpm/tpm, and the manifest
+      // refuses them on an unlimited entry, so they are left out for it.
+      ...rateFields(b.unlimited ? { rateWindowSeconds: b.rateWindowSeconds } : b),
     })),
   };
   return stringify(obj, { indent: 2 });

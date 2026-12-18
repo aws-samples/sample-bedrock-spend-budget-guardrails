@@ -91,6 +91,15 @@ export const primaryDedupKey = (target: string, requestId: string): string =>
 export const rateDedupKey = (requestId: string): string => `rate|${requestId}`;
 
 /**
+ * Marker for an identity-lens principal's rate-bucket ADD. The lens
+ * principal comes from the joined identity, so it is the same on every
+ * attempt; keying the marker by it lets each lens count the request once,
+ * apart from the role principal's bucket.
+ */
+export const lensRateDedupKey = (lensPrincipal: string, requestId: string): string =>
+  `rate|${lensPrincipal}|${requestId}`;
+
+/**
  * A rate marker only has to outlive the buckets enforcement reads (the
  * last RATE_COUNTER_TTL_SECONDS); a later replay lands in a bucket no rate
  * window covers. An hour leaves room for clock skew.
@@ -481,7 +490,8 @@ const upsertSpend = async (
   // Rate buckets are keyed by (principal, bucket) with no target, so one
   // event counts once: the first primary row whose budget is rate-limited
   // owns the increment, and a later row of the same event skips it.
-  const ownsRateBucket = !lens && !rateCounted && meta.rateLimited;
+  // A lens row's own principal gets its own bucket (see commitJoinedSpend).
+  const ownsRateBucket = !rateCounted && meta.rateLimited;
   const window = meta.window;
   const period = periodFor(window, new Date(payload.eventTime));
   const sk = `period#${period}#target#${target}`;
@@ -626,11 +636,10 @@ const upsertSpend = async (
   // has rpm/tpm set, keeping the existing zero-overhead claim for
   // non-rate-limited deployments.
   //
-  // Rate buckets are keyed by the ROW principal, so a lens row would
-  // write a SECOND bucket for the same event under the lens principal.
-  // Rate limiting on identity-lens principals is out of scope (spec:
-  // "Known gaps"), and double-writing would need dedup — so only the
-  // primary (non-lens) row owns the rate counters.
+  // Rate buckets are keyed by the ROW principal. For a lens row the return
+  // value says whether the lens principal's own budget is rate-limited, so
+  // the request is also counted under the lens principal, which is what
+  // enforcement reads for a lens budget.
   return ownsRateBucket;
 };
 
@@ -643,9 +652,22 @@ const upsertSpend = async (
  * activity. The ADD commits with a `rateDedupKey` marker, so a replayed
  * event adds the request at most once.
  */
-const upsertRateBucket = async (principal: string, payload: MeterPayload): Promise<void> => {
+const upsertRateBucket = async (
+  principal: string,
+  payload: MeterPayload,
+  dedupId = rateDedupKey(payload.requestId),
+): Promise<void> => {
   if (!RATE_COUNTERS_TABLE) return;
-  const eventDate = new Date(payload.eventTime);
+  // A request metered more than a minute after it ran (the lens rows of a
+  // log-first request wait for the CloudTrail join; a parked payload waits
+  // for its identity) is counted in the current minute, so a rate window
+  // read now still sees it: in its own minute it would land in a bucket no
+  // later read covers once the delay passes the window. Within an hour the
+  // request's marker keeps it counted once; an older replay keeps its own
+  // minute, so it cannot add to the current rate.
+  const ranAt = new Date(payload.eventTime);
+  const lateMs = Date.now() - ranAt.getTime();
+  const eventDate = lateMs > 60_000 && lateMs < RATE_DEDUP_TTL_SECONDS * 1000 ? new Date() : ranAt;
   const bucket = bucketKeyFor(eventDate);
   const tokens =
     (payload.usage.inputTokens ?? 0) + (payload.usage.outputTokens ?? 0);
@@ -656,7 +678,7 @@ const upsertRateBucket = async (principal: string, payload: MeterPayload): Promi
   const minuteFloor = Math.floor(eventDate.getTime() / 60_000) * 60;
   const ttl = minuteFloor + RATE_COUNTER_TTL_SECONDS;
   const written = await commitOnce(
-    rateDedupKey(payload.requestId),
+    dedupId,
     {
       TableName: RATE_COUNTERS_TABLE,
       Key: { principal, bucket },
@@ -1074,28 +1096,42 @@ const commitJoinedSpend = async (
   // Aggregates EXCLUDE these rows (they duplicate the primary row's spend).
   // No profile lens row — budgeting an identity on a specific inference
   // profile isn't a use case.
+  // A lens whose own budget has rpm/tpm also gets the request in a bucket
+  // under the lens principal, which is what enforcement reads for it.
+  const lensBuckets: string[] = [];
   for (const lens of identityLensRows(identity)) {
-    await upsertSpend(principal, modelTarget, payload, pricing, routing, lens);
+    if (await upsertSpend(principal, modelTarget, payload, pricing, routing, lens)) {
+      lensBuckets.push(lens.lensPrincipal);
+    }
   }
 
+  if (!RATE_COUNTERS_TABLE) return undefined;
   // shortcut: ownership is decided from this attempt's principal key. If a
   // failed bucket write is retried under the other key (the log ARN without
   // the role path first, the CloudTrail key on the retry) and that key's
   // budget has no rpm/tpm, the request is not counted. It needs a denied
   // GetRole, a missed first join and a failed bucket write together; upgrade
   // by carrying the primary row's key in the rate marker if it is seen.
-  if (!ownsRateBucket || !RATE_COUNTERS_TABLE) return undefined;
-  try {
-    await upsertRateBucket(principal, payload);
-    return undefined;
-  } catch (err) {
-    logger.warn('rate-bucket write failed', {
-      principal,
-      requestId: payload.requestId,
-      err: (err as Error).message,
-    });
-    return err as Error;
+  const buckets: Array<[string, string]> = [
+    ...(ownsRateBucket ? [[principal, rateDedupKey(payload.requestId)] as [string, string]] : []),
+    ...lensBuckets.map((lens) => [lens, lensRateDedupKey(lens, payload.requestId)] as [string, string]),
+  ];
+  // Every bucket is attempted; the first failure is returned for the retry,
+  // which writes only the buckets still missing their marker.
+  let failure: Error | undefined;
+  for (const [owner, dedupId] of buckets) {
+    try {
+      await upsertRateBucket(owner, payload, dedupId);
+    } catch (err) {
+      logger.warn('rate-bucket write failed', {
+        principal: owner,
+        requestId: payload.requestId,
+        err: (err as Error).message,
+      });
+      failure ??= err as Error;
+    }
   }
+  return failure;
 };
 
 /**

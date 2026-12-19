@@ -24,6 +24,7 @@ vi.mock('../src/shared/powertools.js', () => ({
 // Fake Cognito: AdminGetUser resolves the alias(email)→UUID; AdminCreateUser
 // returns a generated UUID Username; others record call order.
 const calls: string[] = [];
+const inputs: Array<{ cmd: string; input: Record<string, unknown> }> = [];
 // Each command carries its own class name in a `_cmd` field (constructor.name
 // is unreliable for dynamically-built classes under the test bundler).
 vi.mock('@aws-sdk/client-cognito-identity-provider', () => {
@@ -42,6 +43,7 @@ vi.mock('@aws-sdk/client-cognito-identity-provider', () => {
       async send(cmd: { _cmd: string; input: { Username?: string } }) {
         const n = cmd._cmd;
         calls.push(n);
+        inputs.push({ cmd: n, input: cmd.input as Record<string, unknown> });
         if (n === 'AdminCreateUserCommand') return { User: { Username: 'uuid-of-alice' } };
         if (n === 'AdminGetUserCommand') {
           if (cmd.input.Username === 'gone@example.com') {
@@ -88,6 +90,33 @@ const keysRecorded = () => activityMock.mock.calls.map((c) => (c[0] as { princip
 beforeEach(() => {
   activityMock.mockReset();
   calls.length = 0;
+  inputs.length = 0;
+});
+
+describe('api/users admin email change', () => {
+  // The gateway admits only a verified email. An admin-set email is vouched
+  // for, as on create, so it must stay verified; otherwise the gateway refuses
+  // the user's calls.
+  it('UPDATE with an email also sets email_verified to true', async () => {
+    const r = (await handler(
+      ev('PUT /admin/users/{username}', { username: 'alice@example.com', body: { email: 'alice@corp.example.com' } }),
+    )) as { statusCode: number };
+    expect(r.statusCode).toBe(200);
+    const update = inputs.find((i) => i.cmd === 'AdminUpdateUserAttributesCommand');
+    expect(update?.input.UserAttributes).toEqual(
+      expect.arrayContaining([
+        { Name: 'email', Value: 'alice@corp.example.com' },
+        { Name: 'email_verified', Value: 'true' },
+      ]),
+    );
+  });
+
+  it('UPDATE without an email leaves email_verified alone', async () => {
+    await handler(ev('PUT /admin/users/{username}', { username: 'alice@example.com', body: { name: 'Alice' } }));
+    const update = inputs.find((i) => i.cmd === 'AdminUpdateUserAttributesCommand');
+    const attrs = (update?.input.UserAttributes ?? []) as Array<{ Name: string }>;
+    expect(attrs.some((a) => a.Name === 'email_verified')).toBe(false);
+  });
 });
 
 describe('api/users activity keying', () => {

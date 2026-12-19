@@ -134,8 +134,9 @@ export const callerPrincipalKey = (
  *     the 1-year activity TTL has cycled past that fix's deploy date.
  *   - `principal#sso-user#<email>` (+ lowercased) — the meter's identity-lens key
  *
- * SECURITY: `email` is a self-writable Cognito attribute, so an email-derived
- * key is attacker-influenced (set email to a victim's, read their rows). Every
+ * SECURITY: `email` is mutable, and the app client could once write it, so an
+ * email-derived key may be attacker-influenced (set email to a victim's, read
+ * their rows). Every
  * email-derived key is therefore gated on `email_verified === true`; Cognito
  * clears that flag on a self-service email change. `sourceIdentity#` lens rows
  * are not derivable from any claim and are intentionally out of scope.

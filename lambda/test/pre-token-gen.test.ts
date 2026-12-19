@@ -1,5 +1,35 @@
 import { describe, expect, it } from 'vitest';
-import { deriveScope } from '../src/pre-token-gen/index.js';
+import type { PreTokenGenerationV2TriggerEvent } from 'aws-lambda';
+import { deriveScope, handler } from '../src/pre-token-gen/index.js';
+
+// The gateway tags sessions with the team from `bbg:team`, which this trigger
+// mints on every token from the admin-owned custom:team. A scope-limited ID
+// token (managed login, scope=openid email) carries no custom:team claim, so
+// without bbg:team a user could drop their team tag by asking for one.
+describe('handler mints bbg:team', () => {
+  const run = async (userAttributes: Record<string, string>) => {
+    const event = {
+      request: { userAttributes, groupConfiguration: { groupsToOverride: [] } },
+      response: {},
+    } as unknown as PreTokenGenerationV2TriggerEvent;
+    const out = (await handler(event, {} as never, () => undefined)) as PreTokenGenerationV2TriggerEvent;
+    return out.response.claimsAndScopeOverrideDetails?.idTokenGeneration?.claimsToAddOrOverride ?? {};
+  };
+
+  // Same value the gateway tagged before (v2.1.0 gateway/index.ts:29,
+  // `String(claims['custom:team'] ?? 'default')`), so an existing team-keyed
+  // deny keeps matching after the upgrade.
+  const oldTag = (attrs: Record<string, string>) => String(attrs['custom:team'] ?? 'default');
+
+  it.each([
+    ['plain', { 'custom:team': 'research' }],
+    ['with leading and trailing spaces', { 'custom:team': '  research  ' }],
+    ['missing', {}],
+  ])('as the old team tag when custom:team is %s', async (_label, extra) => {
+    const attrs = { sub: 's', ...extra };
+    expect((await run(attrs))['bbg:team']).toBe(oldTag(attrs));
+  });
+});
 
 describe('deriveScope', () => {
   it('returns empty array for a user with no admin groups', () => {

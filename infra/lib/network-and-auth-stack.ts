@@ -206,7 +206,11 @@ export class NetworkAndAuthStack extends cdk.Stack {
         familyName: true,
         preferredUsername: true,
         phoneNumber: true,
-        email: true,
+        // Not `email`: the gateway sets sts:SourceIdentity and the `email`
+        // session tag from it, and a per-user deny is keyed on that value. A
+        // user who could change it (and verify a second address they own)
+        // would leave their own deny behind. Admins change email through the
+        // users API (AdminUpdateUserAttributes), which this list does not limit.
       })
       .withCustomAttributes('notify_pct_floor', 'notify_enforcement', 'notify_admin_watch');
 

@@ -51,7 +51,14 @@ export const handler: PreTokenGenerationV2TriggerHandler = async (
   // when set — an unmapped user gets no claim, which the API treats as
   // "no /me/* mapping" (same as before).
   const principal = (event.request.userAttributes['custom:iam_principal'] ?? '').trim();
-  const claims: Record<string, string> = { 'bbg:scope': JSON.stringify(accounts) };
+  // The gateway's `team` session tag. A scope-limited ID token (managed
+  // login, scope=openid email) leaves out custom:team, so carry it in a claim
+  // the trigger always adds. custom:team is admin-owned (not in the app
+  // client's writeAttributes). Same value the gateway tagged before (no trim),
+  // so an existing team-keyed deny keeps matching. An empty custom:team gives
+  // an empty claim, which the gateway refuses.
+  const team = event.request.userAttributes['custom:team'] ?? 'default';
+  const claims: Record<string, string> = { 'bbg:scope': JSON.stringify(accounts), 'bbg:team': team };
   if (principal) claims['bbg:principal'] = principal;
   // Cognito V2 access-token claims must be string-valued; the SPA + API
   // both parse the JSON.

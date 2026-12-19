@@ -8,6 +8,15 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-19
+
+A minor release, by the definitions at the top of this file: a security fix for the optional gateway. Users can no longer change their own email, and the gateway refuses calls it can't pin to the user's own identity. No `bbg:*` key, key schema, route or metric changes. If you deployed the gateway, read the upgrade note below before you upgrade.
+
+### Security
+
+- Gateway (`bbg:enableGateway`): a user could get out from under their own per-user deny by changing the identity the gateway keys on: changing their own email (left unverified, or verified at a second address), sending their access token instead of their ID token, or asking managed login for a scope-limited ID token without their team. Users can no longer change their own email (the app client can't write it; an admin changes it, and the users API keeps an admin-set email verified). The gateway accepts only an ID token with a verified email and a `bbg:team` claim, which the pre-token-generation trigger now adds to every token, and returns 403 otherwise; it no longer falls back to `sub`. All releases from v1.0.0 are affected, on installs that have deployed the gateway stack.
+- Upgrade note: after the upgrade the gateway refuses users whose `email_verified` is not true, including anyone whose email an admin changed in an earlier release, and any caller that sends an access token. Before upgrading, list users whose email is not verified, check each address is the one an admin set, then confirm it; also check users who changed their own email and verified it before the upgrade, since the gateway now trusts that address (`docs/runbooks/gateway.md`). The Profile page shows the email read-only. Any app client you added to the user pool yourself must not be able to write `email`. An install that turned the gateway off still runs the old gateway stack: re-enable and deploy it, or delete it. ID tokens issued before the upgrade lack `bbg:team`, so gateway callers must get a new ID token (ID tokens last 60 minutes).
+
 ## [2.1.0] - 2026-12-18
 
 A minor release, by the definitions at the top of this file: it adds the `WildcardSpendReadFailed` metric and the `enforcementStampId` and `enforcementAttachedArn` attributes on spend rows, widens the `<stage>-bbg-enforcement-errors` alarm, and changes when all-models and all-profiles budgets deny. No install needs operator action to upgrade; read the upgrade notes below.
@@ -355,7 +364,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.2.0
 [2.1.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.1.0
 [2.0.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.0.0
 [1.9.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.9.0

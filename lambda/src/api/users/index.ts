@@ -291,7 +291,10 @@ const handleRoute = async (
     if (body.name !== undefined) updates.push({ Name: 'name', Value: body.name });
     if (body.givenName !== undefined) updates.push({ Name: 'given_name', Value: body.givenName });
     if (body.familyName !== undefined) updates.push({ Name: 'family_name', Value: body.familyName });
-    if (body.email !== undefined) updates.push({ Name: 'email', Value: body.email });
+    // An admin-set email is vouched for, as on create. Without email_verified,
+    // Cognito marks the new email unverified and the gateway stops using it.
+    if (body.email !== undefined)
+      updates.push({ Name: 'email', Value: body.email }, { Name: 'email_verified', Value: 'true' });
     if (body.team !== undefined) updates.push({ Name: 'custom:team', Value: body.team });
     if (body.iamPrincipal !== undefined)
       updates.push({

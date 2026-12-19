@@ -29,8 +29,8 @@ The `AgentSessions` DynamoDB table additionally aggregates per-`agentSessionId` 
 If you want to charge spend back to the *human* who initiated the conversation:
 
 1. Enable the gateway: `bbg:enableGateway=true` in `cdk.json`. Redeploy.
-2. Have your application call `POST /gateway/agents/{agentId}` instead of `bedrock-agent-runtime:InvokeAgent` directly. The user authenticates with their Cognito JWT.
-3. The `gateway` Lambda calls `sts:AssumeRole` on `BedrockGatewayInvokeRole` passing **transitive** session tags (`principal=<jwt:sub>`, `email=<jwt:email>`, `team=<custom:team>`) and `sts:SetSourceIdentity=<email>`.
+2. Have your application call `POST /gateway/agents/{agentId}` instead of `bedrock-agent-runtime:InvokeAgent` directly. The user authenticates with their Cognito ID token (the gateway refuses an access token, and a user whose email is not verified).
+3. The `gateway` Lambda calls `sts:AssumeRole` on `BedrockGatewayInvokeRole` passing **transitive** session tags (`principal=<jwt:sub>`, `email=<jwt:email>`, `team=<jwt:bbg:team>`, which the sign-in trigger sets from `custom:team`) and `sts:SetSourceIdentity=<email>`.
 4. Then it calls `bedrock-agent-runtime:InvokeAgent` with the temporary credentials.
 5. CloudTrail now records every downstream hop with:
    - `userIdentity.sessionContext.attributes.principalTag/principal=<jwt:sub>` (transitive tags survive role chaining).

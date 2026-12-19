@@ -570,7 +570,7 @@ const EditUserModal = ({
           </FormField>
           <FormField
             label="Email"
-            description="Changing this triggers a verification code to the new address; the user must confirm via the API or their next sign-in."
+            description="The new address is saved as verified, so confirm it belongs to the user first."
           >
             <Input value={email} onChange={(e: NonCancelableCustomEvent<{ value: string }>) => setEmail(e.detail.value)} />
           </FormField>

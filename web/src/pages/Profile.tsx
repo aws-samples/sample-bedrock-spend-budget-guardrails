@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
   associateWebAuthnCredential,
-  confirmUserAttribute,
   deleteWebAuthnCredential,
   fetchAuthSession,
   fetchUserAttributes,
@@ -54,10 +53,7 @@ export const Profile = ({ config }: { config: BbgConfig }) => {
   const { refreshDisplayName } = useScope();
   const [attrs, setAttrs] = useState<Record<string, string | undefined>>({});
   const [isAdmin, setIsAdmin] = useState(false);
-  const [originalEmail, setOriginalEmail] = useState<string>('');
   const [originalName, setOriginalName] = useState<string>('');
-  const [pendingEmailVerification, setPendingEmailVerification] = useState(false);
-  const [emailCode, setEmailCode] = useState('');
   const [credentials, setCredentials] = useState<WebAuthnCredential[]>([]);
   const [nicknames, setNicknames] = useState<Record<string, string>>({});
   const [editingId, setEditingId] = useState<string | undefined>();
@@ -131,7 +127,6 @@ export const Profile = ({ config }: { config: BbgConfig }) => {
         const a = await fetchUserAttributes();
         if (cancelled) return;
         setAttrs(a);
-        setOriginalEmail(a.email ?? '');
         setOriginalName(a.name ?? '');
         // Detect Admins group from the JWT so the admin-watch toggle
         // can be gated client-side. Server still authoritatively scopes
@@ -186,43 +181,16 @@ export const Profile = ({ config }: { config: BbgConfig }) => {
       for (const k of notifyKeys) {
         if (attrs[k] !== undefined) updates[k] = attrs[k] ?? '';
       }
-      if (attrs.email && attrs.email !== originalEmail) {
-        updates.email = attrs.email;
-      }
-      const r = await updateUserAttributes({ userAttributes: updates });
-      // If email was changed, Cognito returns a confirmation step.
-      if (r.email?.nextStep.updateAttributeStep === 'CONFIRM_ATTRIBUTE_WITH_CODE') {
-        setPendingEmailVerification(true);
-        setBanner({
-          kind: 'success',
-          text: `Verification code sent to ${attrs.email}. Enter it below to complete the email change.`,
-        });
-      } else {
-        setBanner({ kind: 'success', text: 'Profile saved.' });
-        // If the display name changed, refresh the top-right immediately
-        // (force-refreshes the ID token so the new `name` claim lands) — no
-        // re-login needed.
-        const nameChanged = updates.name !== undefined && updates.name !== originalName;
-        if (nameChanged) refreshDisplayName();
-        setOriginalEmail(attrs.email ?? originalEmail);
-        setOriginalName(attrs.name ?? originalName);
-      }
-    } catch (err) {
-      setBanner({ kind: 'error', text: (err as Error).message });
-    } finally {
-      setSavingProfile(false);
-    }
-  };
-
-  const confirmEmail = async () => {
-    setSavingProfile(true);
-    setBanner(undefined);
-    try {
-      await confirmUserAttribute({ userAttributeKey: 'email', confirmationCode: emailCode });
-      setPendingEmailVerification(false);
-      setEmailCode('');
-      setOriginalEmail(attrs.email ?? originalEmail);
-      setBanner({ kind: 'success', text: 'Email updated and verified.' });
+      // Email is not sent: the app client cannot write it (an admin changes
+      // it), because it is the gateway user's identity for budgets.
+      await updateUserAttributes({ userAttributes: updates });
+      setBanner({ kind: 'success', text: 'Profile saved.' });
+      // If the display name changed, refresh the top-right immediately
+      // (force-refreshes the ID token so the new `name` claim lands) — no
+      // re-login needed.
+      const nameChanged = updates.name !== undefined && updates.name !== originalName;
+      if (nameChanged) refreshDisplayName();
+      setOriginalName(attrs.name ?? originalName);
     } catch (err) {
       setBanner({ kind: 'error', text: (err as Error).message });
     } finally {
@@ -357,24 +325,9 @@ export const Profile = ({ config }: { config: BbgConfig }) => {
                   onChange={(e: NonCancelableCustomEvent<{ value: string }>) => setAttr('preferred_username', e.detail.value)}
                 />
               </FormField>
-              <FormField
-                label="Email"
-                description="Changing this will send a verification code to the new address."
-              >
-                <Input
-                  value={attrs.email ?? ''}
-                  type="email"
-                  onChange={(e: NonCancelableCustomEvent<{ value: string }>) => setAttr('email', e.detail.value)}
-                />
+              <FormField label="Email" description="To change your email, ask an administrator.">
+                <Input value={attrs.email ?? ''} type="email" readOnly />
               </FormField>
-              {pendingEmailVerification && (
-                <FormField label="Email verification code">
-                  <SpaceBetween size="xs" direction="horizontal">
-                    <Input value={emailCode} onChange={(e: NonCancelableCustomEvent<{ value: string }>) => setEmailCode(e.detail.value)} />
-                    <Button onClick={() => void confirmEmail()}>Confirm</Button>
-                  </SpaceBetween>
-                </FormField>
-              )}
               <FormField label="Phone number" description="Optional. E.164 format, e.g. +14155551234.">
                 <Input
                   value={attrs.phone_number ?? ''}

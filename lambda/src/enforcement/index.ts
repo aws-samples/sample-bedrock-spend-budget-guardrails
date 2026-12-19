@@ -11,10 +11,12 @@ import type { DynamoDBStreamEvent } from 'aws-lambda';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
 import { ddb } from '../shared/ddb.js';
 import { accountFromPrincipal, iamForAccount } from '../shared/iam-cross-account.js';
+import { randomUUID } from 'node:crypto';
 import {
   buildDenyPolicy,
   denyPolicyName,
   principalToAttachTarget,
+  stampedBudgetTarget,
 } from '../shared/policies.js';
 import { logger, metrics, MetricUnit } from '../shared/powertools.js';
 import {
@@ -76,6 +78,8 @@ interface SpendRow {
   period: string;
   target: string;
   enforcementPolicyArn?: string;
+  /** The stamped deny once enforcement attached it (cleared by the next stamp write). */
+  enforcementAttachedArn?: string;
   /** Set once per row when an alert budget's rpm/tpm limit is reached; notify emails it. */
   rateAlertReason?: 'rpm' | 'tpm';
   /** Identity-lens rows (G1): when set, this row is the per-identity view
@@ -86,11 +90,60 @@ interface SpendRow {
   issuerPrincipal?: string;
 }
 
+/** Wait before re-reading a stamp whose policy is gone: a release in flight clears it within this. */
+const STALE_STAMP_RECHECK_MS = 1000;
+
+/** `<attach principal>|<policy ARN>` re-attached in this invocation (reattachStampedDeny). */
+const reattachedThisInvocation = new Set<string>();
+
 const fetchBudget = async (principal: string, target: string): Promise<BudgetRow | undefined> => {
   const r = await ddb.send(
     new GetCommand({ TableName: BUDGETS_TABLE, Key: { principal, target } }),
   );
   return r.Item as BudgetRow | undefined;
+};
+
+/**
+ * The principal's spend for the row's period summed over every target of
+ * one dimension: what a `<dimension>#*` budget limits. The meter books each
+ * target on its own row (`period#<p>#target#<dimension>#<id>`), so the
+ * wildcard budget is compared with the sum of those rows, not with the row
+ * that changed. Every page is read (strongly consistent). If the read fails
+ * the row's own spend, a lower bound of the sum, is used.
+ */
+const dimensionSpend = async (row: SpendRow, dimension: string): Promise<number> => {
+  try {
+    let total = 0;
+    let cursor: Record<string, unknown> | undefined;
+    do {
+      const page = await ddb.send(
+        new QueryCommand({
+          TableName: RUNNING_SPEND_TABLE,
+          KeyConditionExpression: 'principal = :p AND begins_with(sk, :s)',
+          ExpressionAttributeValues: {
+            ':p': row.principal,
+            ':s': `period#${row.period}#target#${dimension}#`,
+          },
+          ProjectionExpression: 'spendUsd',
+          ConsistentRead: true,
+          ExclusiveStartKey: cursor,
+        }),
+      );
+      for (const it of page?.Items ?? []) {
+        if (typeof it.spendUsd === 'number') total += it.spendUsd;
+      }
+      cursor = page?.LastEvaluatedKey as Record<string, unknown> | undefined;
+    } while (cursor);
+    return Math.max(total, row.spendUsd);
+  } catch (err) {
+    metrics.addMetric('WildcardSpendReadFailed', MetricUnit.Count, 1);
+    logger.warn('Wildcard spend read failed — comparing the row spend only', {
+      principal: row.principal,
+      period: row.period,
+      err: (err as Error).message,
+    });
+    return row.spendUsd;
+  }
 };
 
 const profilesForModel = async (target: string): Promise<string[]> => {
@@ -232,6 +285,23 @@ const valueFromLensPrincipal = (principal: string): string =>
  * the stream consumer for too long. */
 const ATTACH_RETRY_BASE_DELAYS_MS = [100, 400, 1600];
 
+/** EnforcementAttachStuck: the spend row may be stamped while the principal is
+ * NOT blocked until the row's next metered update attaches the deny again
+ * (reattachStampedDeny), and a blocked principal may make no such update.
+ * Dual-emit: one with the principal
+ * dimension (via singleMetric() so it doesn't leak onto other metrics in
+ * this invocation) for drill-down, plus a rollup on the default dimension
+ * set so the bbg-enforcement-attach-stuck alarm — which is a single-stream
+ * metric alarm — can fire on ANY failure across the principal population.
+ * CloudWatch metric alarms reject SEARCH expressions so the rollup-emit
+ * pattern is the only way to alarm across a high-cardinality dimension. */
+const emitAttachStuck = (principal: string): void => {
+  const stuckMetric = metrics.singleMetric();
+  stuckMetric.addDimension('principal', truncatePrincipalForDimension(principal));
+  stuckMetric.addMetric('EnforcementAttachStuck', MetricUnit.Count, 1);
+  metrics.addMetric('EnforcementAttachStuck', MetricUnit.Count, 1);
+};
+
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -276,17 +346,8 @@ const attachPolicyWithRetry = async (
 
   // All retries exhausted: the spend row already has enforcementPolicyArn
   // stamped (set-once guard), so the caller is in a "stamped but not attached"
-  // state and operator action is required. Dual-emit: one with the principal
-  // dimension (via singleMetric() so it doesn't leak onto other metrics in
-  // this invocation) for drill-down, plus a rollup on the default dimension
-  // set so the bbg-enforcement-attach-stuck alarm — which is a single-stream
-  // metric alarm — can fire on ANY failure across the principal population.
-  // CloudWatch metric alarms reject SEARCH expressions so the rollup-emit
-  // pattern is the only way to alarm across a high-cardinality dimension.
-  const stuckMetric = metrics.singleMetric();
-  stuckMetric.addDimension('principal', truncatePrincipalForDimension(principal));
-  stuckMetric.addMetric('EnforcementAttachStuck', MetricUnit.Count, 1);
-  metrics.addMetric('EnforcementAttachStuck', MetricUnit.Count, 1);
+  // state and operator action is required.
+  emitAttachStuck(principal);
   logger.error('Enforcement attach failed after retries — spend row is stamped but principal is NOT blocked. Operator must manually attach the deny policy. See docs/runbooks/alarms/enforcement-attach-stuck.md', {
     spendArn,
     policyArn,
@@ -302,10 +363,17 @@ const stampEnforcementOnSpend = async (
   policyArn: string,
   reason: EnforcementReason = 'usd',
   metric?: { value: number; limit: number; windowSeconds?: number },
+  stampId?: string,
 ): Promise<boolean> => {
   try {
     const exprValues: Record<string, unknown> = { ':a': policyArn, ':r': reason };
     let updateExpr = 'SET enforcementPolicyArn = :a, enforcementReason = :r';
+    if (stampId) {
+      // Tells this invocation's own write apart from an older stamp of the
+      // same (deterministic) policy ARN when the write is reported refused.
+      updateExpr += ', enforcementStampId = :sid';
+      exprValues[':sid'] = stampId;
+    }
     if (metric) {
       updateExpr += ', enforcementMetric = :m';
       exprValues[':m'] = metric;
@@ -314,7 +382,9 @@ const stampEnforcementOnSpend = async (
       new UpdateCommand({
         TableName: RUNNING_SPEND_TABLE,
         Key: { principal: row.principal, sk: row.sk },
-        UpdateExpression: updateExpr,
+        // A marker from an earlier stamp of the same ARN must not say this
+        // new stamp's deny is attached.
+        UpdateExpression: `${updateExpr} REMOVE enforcementAttachedArn`,
         ConditionExpression: 'attribute_not_exists(enforcementPolicyArn)',
         ExpressionAttributeValues: exprValues,
       }),
@@ -333,7 +403,7 @@ const unstampEnforcementOnSpend = async (row: SpendRow, policyArn: string): Prom
       new UpdateCommand({
         TableName: RUNNING_SPEND_TABLE,
         Key: { principal: row.principal, sk: row.sk },
-        UpdateExpression: 'REMOVE enforcementPolicyArn, enforcementReason, enforcementMetric',
+        UpdateExpression: 'REMOVE enforcementPolicyArn, enforcementReason, enforcementMetric, enforcementStampId, enforcementAttachedArn',
         ConditionExpression: 'enforcementPolicyArn = :a',
         ExpressionAttributeValues: { ':a': policyArn },
       }),
@@ -343,18 +413,51 @@ const unstampEnforcementOnSpend = async (row: SpendRow, policyArn: string): Prom
     });
 };
 
-/** The row's enforcement stamp as stored now (strongly consistent read). */
-const currentStamp = async (row: SpendRow): Promise<string | undefined> => {
+/**
+ * Record on the row that its stamped deny is attached, so later metered
+ * updates of the row skip the re-attach. Only while the stamp still names
+ * the policy. Best effort: without the marker the next update re-attaches
+ * (a no-op in IAM).
+ */
+const markAttached = async (row: SpendRow, policyArn: string): Promise<void> => {
+  await ddb
+    .send(
+      new UpdateCommand({
+        TableName: RUNNING_SPEND_TABLE,
+        Key: { principal: row.principal, sk: row.sk },
+        UpdateExpression: 'SET enforcementAttachedArn = :a',
+        ConditionExpression: 'enforcementPolicyArn = :a',
+        ExpressionAttributeValues: { ':a': policyArn },
+      }),
+    )
+    .catch((err: unknown) => {
+      if ((err as { name?: string }).name === 'ConditionalCheckFailedException') return;
+      logger.warn('Could not record the attached deny on the spend row', {
+        principal: row.principal,
+        sk: row.sk,
+        err: (err as Error).message,
+      });
+    });
+};
+
+/** The row's enforcement stamp and its writer's id as stored now (strongly consistent read). */
+const readStamp = async (row: SpendRow): Promise<{ arn?: string; stampId?: string }> => {
   const r = await ddb.send(
     new GetCommand({
       TableName: RUNNING_SPEND_TABLE,
       Key: { principal: row.principal, sk: row.sk },
       ConsistentRead: true,
-      ProjectionExpression: 'enforcementPolicyArn',
+      ProjectionExpression: 'enforcementPolicyArn, enforcementStampId',
     }),
   );
-  return r.Item?.enforcementPolicyArn as string | undefined;
+  return {
+    arn: r.Item?.enforcementPolicyArn as string | undefined,
+    stampId: r.Item?.enforcementStampId as string | undefined,
+  };
 };
+
+/** The row's enforcement stamp as stored now (strongly consistent read). */
+const currentStamp = async (row: SpendRow): Promise<string | undefined> => (await readStamp(row)).arn;
 
 /**
  * Undo a stamp this invocation wrote for a period that has since closed:
@@ -383,6 +486,65 @@ const skipClosedPeriod = (row: SpendRow, target: string, policyArn?: string): vo
     spendUsd: row.spendUsd,
     ...(policyArn ? { policyArn } : {}),
   });
+};
+
+/**
+ * Attach the deny a stamped row names again. The stamp is written before the
+ * attach, so it does not prove the deny is attached: an invocation can die
+ * between the two, and the stream's retry of that batch can fail before its
+ * own attach (a throttled GetPolicy, a failed AssumeRole), which the handler
+ * logs before the batch is checkpointed. Every later update of the row
+ * carries the stamp, so the breach is enforced again here; attaching an
+ * attached policy is a no-op. A stamp a release or the rollover cleared after
+ * the record was written is left alone, as is a closed or paused period.
+ */
+const reattachStampedDeny = async (row: SpendRow, target: string): Promise<void> => {
+  const policyArn = row.enforcementPolicyArn;
+  if (!policyArn || isClosedPeriod(row.period) || enforcementPaused()) return;
+  // Enforcement attached this stamp's deny already.
+  if (row.enforcementAttachedArn === policyArn) return;
+  const attachPrincipal = row.issuerPrincipal ?? row.principal;
+  // A stamp from before v2.1.0 on a principal with nothing to attach to
+  // (a condition-only session-tag deny) has no deny to repair.
+  if (!principalToAttachTarget(attachPrincipal)) return;
+  // One IAM call per stamped deny per invocation: a batch often holds
+  // several records of one row (in-flight requests after the deny).
+  const key = `${attachPrincipal}|${policyArn}`;
+  if (reattachedThisInvocation.has(key)) return;
+  reattachedThisInvocation.add(key);
+  const principalAccount =
+    accountFromPrincipal(attachPrincipal) ?? process.env.AWS_ACCOUNT_ID ?? '';
+  try {
+    if ((await currentStamp(row)) !== policyArn) return;
+    try {
+      await attachPolicyOnce(principalAccount, attachPrincipal, policyArn);
+    } catch (err) {
+      // The stamped policy (or the principal) no longer exists: retrying
+      // cannot help. A release or rollover that deleted the policy clears
+      // the stamp next, so a changed stamp means there is nothing to do.
+      if ((err as { name?: string }).name !== 'NoSuchEntityException') throw err;
+      // A release clears the stamp moments after deleting the policy.
+      await sleep(STALE_STAMP_RECHECK_MS);
+      if ((await currentStamp(row)) !== policyArn) return;
+      emitAttachStuck(attachPrincipal);
+      logger.error('Stamped deny cannot be attached: the policy or the principal no longer exists. The principal is NOT blocked. Release the budget to clear the stamp. See docs/runbooks/alarms/enforcement-attach-stuck.md', {
+        spendArn: `${row.principal}|${row.sk}`,
+        policyArn,
+        principal: attachPrincipal,
+        err: (err as Error).message,
+      });
+      return;
+    }
+    // Not counted as EnforcementApplied: IAM cannot tell a repair from a
+    // no-op re-attach, and this runs on every metered update of a stamped
+    // row (in-flight requests after the deny, too).
+    logger.info('Stamped deny attached again', { principal: row.principal, target, policyArn });
+    await markAttached(row, policyArn);
+  } catch (err) {
+    metrics.addMetric('EnforcementErrors', MetricUnit.Count, 1);
+    logger.error('Failed to re-attach stamped deny policy', { policyArn, err: (err as Error).message });
+    throw err;
+  }
 };
 
 /** BatchGet calls sumRateBuckets makes before giving up on UnprocessedKeys. */
@@ -553,6 +715,9 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
 
     const thresholds = resolveThresholds(budget);
     const blockTh = blockThreshold(thresholds);
+    // The wildcard budget limits the principal's spend across every
+    // target of the dimension; the exact budget limits this row's.
+    const spendUsd = budget === wild ? await dimensionSpend(row, targetParts[0]) : row.spendUsd;
 
     // A `block` threshold on an alert budget still denies on dollars: once
     // spend has reached it, drop the rate breach so the USD path below
@@ -562,7 +727,7 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
       isAlertForRateLimits(budget) &&
       blockTh &&
       budget.limitUsd > 0 &&
-      row.spendUsd >= budget.limitUsd * (blockTh.at / 100)
+      spendUsd >= budget.limitUsd * (blockTh.at / 100)
     ) {
       rateBreach = undefined;
     }
@@ -588,16 +753,22 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
       if (!blockTh) {
         // Pure alert-only budget (no block threshold). Track the breach for
         // visibility but don't attach a deny policy.
-        if (row.spendUsd >= budget.limitUsd) {
+        if (spendUsd >= budget.limitUsd) {
           metrics.addMetric('AlertOnlyBreaches', MetricUnit.Count, 1);
           logger.info('Alert-only budget breached', { principal: row.principal, target: row.target });
         }
         continue;
       }
       const blockAtUsd = budget.limitUsd * (blockTh.at / 100);
-      if (row.spendUsd < blockAtUsd) continue;
+      if (spendUsd < blockAtUsd) continue;
     }
-    if (row.enforcementPolicyArn) return;
+    if (row.enforcementPolicyArn) {
+      // A row carries one stamp. Repair it only for the budget it belongs
+      // to; another budget's breach leaves it alone, as before.
+      if (stampedBudgetTarget(row) !== budget.target) continue;
+      await reattachStampedDeny(row, budget.target);
+      return;
+    }
 
     // Only enforce a period that is still open. Late usage is charged to the
     // period of its own event time, which may have ended already, and the
@@ -622,7 +793,7 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
       logger.warn('Enforcement paused (ENF-2 kill-switch) — skipping deny attach', {
         principal: row.principal,
         target: budget.target,
-        spendUsd: row.spendUsd,
+        spendUsd,
         limitUsd: budget.limitUsd,
       });
       return;
@@ -646,43 +817,37 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
           : { sessionTagKey: budget.condition?.tagKey, sessionTagValue: budget.condition?.tagValue };
 
     // FAIL LOUD instead of stamping an inert policy: if there's no attachable
-    // target AND no scoping condition, an unattached customer-managed policy
-    // does nothing — the old code created + stamped it anyway, producing a
-    // false "Enforced (denied)" state while the principal kept spending. Now
-    // we emit EnforcementUnattachable (dual-emit rollup, like
+    // target, an unattached customer-managed policy does nothing — a scoping
+    // condition (aws:PrincipalTag / aws:userid / aws:SourceIdentity) only
+    // narrows a policy that is attached somewhere. Stamping it would produce
+    // a false "Enforced (denied)" state while the principal kept spending.
+    // Instead we emit EnforcementUnattachable (dual-emit rollup, like
     // EnforcementAttachStuck) and skip — no policy, no stamp, no
     // EnforcementApplied. The EnforcementUnattachable alarm surfaces it so
     // the operator can re-key the budget (sso-user#/sourceIdentity#/role+condition).
     const hasAttachTarget = principalToAttachTarget(attachPrincipal) !== null;
-    const hasScopingCondition =
-      denyConditions.ssoUserEmail !== undefined ||
-      denyConditions.sourceIdentity !== undefined ||
-      (denyConditions.sessionTagKey !== undefined && denyConditions.sessionTagValue !== undefined);
-    if (!hasAttachTarget && !hasScopingCondition) {
+    if (!hasAttachTarget) {
       const stuck = metrics.singleMetric();
       stuck.addDimension('principal', truncatePrincipalForDimension(row.principal));
       stuck.addMetric('EnforcementUnattachable', MetricUnit.Count, 1);
       metrics.addMetric('EnforcementUnattachable', MetricUnit.Count, 1);
       logger.error(
-        'Budget breached but principal is not enforceable — no attach target and no scoping condition. Deny NOT applied. Re-key the budget to sso-user#/sourceIdentity#/role+condition, or set it alert-only. See docs/runbooks/alarms/enforcement-unattachable.md',
-        { principal: row.principal, target: budget.target, spendUsd: row.spendUsd },
+        'Budget breached but principal is not enforceable — no attach target. Deny NOT applied. Re-key the budget to sso-user#/sourceIdentity#/role+condition, or set it alert-only. See docs/runbooks/alarms/enforcement-unattachable.md',
+        { principal: row.principal, target: budget.target, spendUsd },
       );
       await recordActivity({
         principal: row.principal,
         type: 'enforcement.unattachable',
         summary: `Budget breached but not enforceable (no attachable identity) for ${budget.target}`,
-        detail: { target: budget.target, spendUsd: row.spendUsd, limitUsd: budget.limitUsd },
+        detail: { target: budget.target, spendUsd, limitUsd: budget.limitUsd },
       });
       return;
     }
 
     // derive the account to place the policy in from the ATTACH
-    // principal (the issuer role for lens rows). PLACEMENT fallback
-    // (deliberate, load-bearing): a role-keyed session-tag Condition-only
-    // budget has an attachable... — actually if we reach here without an
-    // attach target we DO have a scoping condition, so the policy is
-    // created in the home account and gates via its Condition. Authorization
-    // scope checks use the strict result and fail closed instead.
+    // principal (the issuer role for lens rows), falling back to the home
+    // account. Authorization scope checks use the strict result and fail
+    // closed instead.
     const principalAccount =
       accountFromPrincipal(attachPrincipal) ?? process.env.AWS_ACCOUNT_ID ?? '';
 
@@ -711,7 +876,7 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
     const metricSnapshot = rateBreach
       ? rateBreach.metric
       : blockTh
-      ? { value: row.spendUsd, limit: budget.limitUsd }
+      ? { value: spendUsd, limit: budget.limitUsd }
       : undefined;
     // Check again: the period can close while the policy is created, and the
     // rollover for it may already have queried, so a stamp written now would
@@ -730,30 +895,63 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
     // another budget's deny.
     let stamped = false;
     let stampErr: unknown;
+    const stampId = randomUUID();
     try {
-      stamped = await stampEnforcementOnSpend(row, policyArn, reason, metricSnapshot);
+      stamped = await stampEnforcementOnSpend(row, policyArn, reason, metricSnapshot, stampId);
     } catch (err) {
       stampErr = err;
     }
     if (!stamped) {
       let rowArn: string | undefined;
+      let rowStampId: string | undefined;
       try {
-        rowArn = await currentStamp(row);
+        ({ arn: rowArn, stampId: rowStampId } = await readStamp(row));
       } catch (readErr) {
         // Neither the write nor the read is known: keep the policy, since an
-        // earlier stamp may point at it, and throw. The handler logs the
-        // failure; the breach is evaluated again on the row's next update.
+        // earlier stamp may point at it, and throw. The write may have landed
+        // (a refused write can be the SDK's retry of one that committed but
+        // lost its response), so the row may be stamped with no deny
+        // attached until its next metered update: alarm as for a stuck
+        // attach.
+        emitAttachStuck(attachPrincipal);
+        metrics.addMetric('EnforcementErrors', MetricUnit.Count, 1);
+        logger.error('Enforcement stamp write and stamp read both failed — spend row may be stamped but principal is NOT blocked. Operator must check the row and attach the deny policy. See docs/runbooks/alarms/enforcement-attach-stuck.md', {
+          spendArn: `${row.principal}|${row.sk}`,
+          policyArn,
+          principal: attachPrincipal,
+          stampErr: (stampErr as Error | undefined)?.message,
+          err: (readErr as Error).message,
+        });
         throw stampErr ?? readErr;
       }
       if (rowArn === undefined && stampErr !== undefined) {
         // The write did not land and this row does not point at the policy:
         // delete it if this invocation created it, so it does not stay in
         // IAM unstamped (the rollover finds policies only through stamps),
-        // then throw as above.
+        // then count and throw as above.
         if (policy.created) await discardPolicy(principalAccount, policyArn);
+        metrics.addMetric('EnforcementErrors', MetricUnit.Count, 1);
         throw stampErr;
       }
       if (rowArn !== policyArn) return;
+      if (rowStampId === stampId) {
+        // Our own write landed and its response was lost (the SDK's retry
+        // of a committed write is refused): the stamp is ours.
+        stamped = true;
+      } else if (policy.created) {
+        // Another writer's stamp of this same ARN, older than this
+        // invocation's CreatePolicy: the policy it recorded has been deleted
+        // since, by a release or rollover that clears the stamp next (`=
+        // :arn`). Attaching now would leave a deny that no stamp records, so
+        // the release stands: delete the policy re-created here instead.
+        await discardPolicy(principalAccount, policyArn);
+        logger.info('Stamp predates this policy (released meanwhile) — discarded the re-created deny', {
+          principal: row.principal,
+          sk: row.sk,
+          policyArn,
+        });
+        return;
+      }
     }
     // And once more after the stamp landed, for a boundary that passed during
     // the write: take our stamp back and delete the policy, and do not
@@ -784,6 +982,7 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
         return;
       }
       metrics.addMetric('EnforcementApplied', MetricUnit.Count, 1);
+      await markAttached(row, policyArn);
       if (rateBreach) {
         // BBG-RATELIMITS — separate metric so dashboards can chart
         // rate-triggered enforcement vs USD-triggered. Same shape as
@@ -795,7 +994,7 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
         principal: row.principal,
         target: budget.target,
         reason,
-        spendUsd: row.spendUsd,
+        spendUsd,
         limitUsd: budget.limitUsd,
         blockThresholdPct: blockTh?.at,
         rateMetric: rateBreach?.metric,
@@ -807,11 +1006,11 @@ const evaluateAndEnforce = async (row: SpendRow): Promise<void> => {
       await recordActivity({
         principal: row.principal,
         type: 'enforcement.applied',
-        summary: `Deny attached for ${budget.target} (${reason}) — spend $${row.spendUsd.toFixed(2)} ≥ limit $${budget.limitUsd.toFixed(2)}`,
+        summary: `Deny attached for ${budget.target} (${reason}) — spend $${spendUsd.toFixed(2)} ≥ limit $${budget.limitUsd.toFixed(2)}`,
         detail: {
           target: budget.target,
           reason,
-          spendUsd: row.spendUsd,
+          spendUsd,
           limitUsd: budget.limitUsd,
           policyArn,
           attachedTo: attachPrincipal,
@@ -842,6 +1041,8 @@ const BOOKKEEPING_ATTRS = new Set([
   'enforcementPolicyArn',
   'enforcementReason',
   'enforcementMetric',
+  'enforcementStampId',
+  'enforcementAttachedArn',
   'lastNotifiedThreshold',
   'enforcementNotifiedSeq',
   'enforcementNotifiedTo',
@@ -874,6 +1075,7 @@ export const handler = async (event: DynamoDBStreamEvent): Promise<{ processed: 
   // ever became material).
   let ddbReads = 0;
   let ddbWrites = 0;
+  reattachedThisInvocation.clear();
 
   for (const record of event.Records) {
     if (record.eventName !== 'MODIFY' && record.eventName !== 'INSERT') continue;

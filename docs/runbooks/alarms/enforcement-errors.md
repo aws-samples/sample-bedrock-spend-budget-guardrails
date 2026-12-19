@@ -2,7 +2,7 @@
 
 ## Symptom
 
-CloudWatch alarm `<stage>-bbg-enforcement-errors` fires when the `bbg.EnforcementErrors` metric is `> 0` for **1 evaluation period** (`treatMissingData: NOT_BREACHING`). The metric increments each time the `enforcement` Lambda failed to either (a) create / look up the `bbg-deny-*` IAM policy or (b) attach that policy to the offending user or role. A budget breach was detected from the `RunningSpend` DynamoDB stream but the corresponding deny policy never landed — the principal can keep calling Bedrock past their limit until the error is resolved.
+CloudWatch alarm `<stage>-bbg-enforcement-errors` fires when the `bbg.EnforcementErrors` metric plus the `enforcement` Lambda's own `AWS/Lambda` `Errors` metric is `> 0` for **1 evaluation period** (`treatMissingData: NOT_BREACHING`). The metric increments each time the `enforcement` Lambda failed to either (a) create / look up the `bbg-deny-*` IAM policy, (b) write the `enforcementPolicyArn` stamp, or (c) attach that policy to the offending user or role. `Errors` counts invocations that died (the 30 s timeout or a crash) before any of that could be counted; after its retries the stream skips such a batch, which can leave a row stamped with no deny attached. A budget breach was detected from the `RunningSpend` DynamoDB stream but the corresponding deny policy never landed — the principal can keep calling Bedrock past their limit until the error is resolved.
 
 Default threshold: `> 0` over 1 period (immediate).
 

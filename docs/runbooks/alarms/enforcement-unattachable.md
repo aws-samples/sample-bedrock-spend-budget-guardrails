@@ -2,7 +2,7 @@
 
 ## Symptom
 
-CloudWatch alarm `<stage>-bbg-enforcement-unattachable` fires when the `bbg.EnforcementUnattachable` metric is `> 0` for **1 evaluation period** (`treatMissingData: NOT_BREACHING`). The metric increments when the `enforcement` Lambda detects a budget breach on a principal it **cannot attach a scoped deny to** — there is no attachable IAM user/role AND no scoping condition. Rather than create an inert (never-attached) IAM policy and falsely mark the row "Enforced", enforcement declines to act and emits this metric so the gap is visible.
+CloudWatch alarm `<stage>-bbg-enforcement-unattachable` fires when the `bbg.EnforcementUnattachable` metric is `> 0` for **1 evaluation period** (`treatMissingData: NOT_BREACHING`). The metric increments when the `enforcement` Lambda detects a budget breach on a principal it **cannot attach a scoped deny to** — there is no attachable IAM user or role (a scoping condition only narrows a policy that is attached somewhere). Rather than create an inert (never-attached) IAM policy and falsely mark the row "Enforced", enforcement declines to act and emits this metric so the gap is visible.
 
 Default threshold: `> 0` over 1 period (immediate).
 

@@ -84,7 +84,7 @@ All tables are on-demand, PITR-enabled, and encrypted with the shared data-plane
 | `Budgets` | `principal` / `target` (`model#<id>` \| `model#*` \| `profile#<arn>` \| `profile#*`) | `byTarget` (`target`, `principal`) | — | Operator-authored limits. Stream (`NEW_AND_OLD_IMAGES`) is for `budgets-action-sync`, turned off in v2.0.0. |
 | `RunningSpend` | `principal` / `sk` = `period#YYYY-MM#target#<id>` | `byPeriod` (`period`, `principal`) | `ttl`, ~13 months of history | The meter's accumulator. Stream feeds `enforcement`, `ledger-writer`, and `notify`. |
 | `IdentityCache` | `requestId` | — | `ttl`, 15 days | The requestId join target written by `identity-cache`. Outlives async retries and metering DLQ redrives of the invocation log. |
-| `PendingMeter` | `requestId` | — | `ttl`, 1 hour | Invocations parked waiting for identity to arrive. |
+| `PendingMeter` | `requestId` | — | `ttl`, 15 days | Invocations parked waiting for identity to arrive. |
 | `MeterDedup` | `id` = `<row principal>\|<row sk>\|<requestId>`, plus `primary\|<target>\|<requestId>` for primary rows and `rate\|<requestId>` for a rate-bucket increment | — | `ttl`, 35 days (rate markers 1 hour) | The meter's replay guard, one marker per spend row and request; the primary marker also refuses a replay under another principal key, and the rate marker keeps a request's `RateCounters` increment to one. Kept off `RunningSpend` so spend rows stay small. |
 | `Pricing` | `model` | — | — | Per-model `regionRates`, refreshed daily. **Also holds the reserved `discount#*` namespace** — custom-discount rows never collide with a real model row. |
 | `InferenceProfiles` | `profileArn` | `byModel` (`modelId`, `profileArn`) | — | CRIS profile → target model/region resolution. |

@@ -58,6 +58,29 @@ export class ObservabilityStack extends cdk.Stack {
       period: cdk.Duration.minutes(5),
     });
     const enforcementErrors = new cloudwatch.Metric({ namespace, metricName: 'EnforcementErrors', dimensionsMap: serviceDim });
+    // An enforcement invocation that dies (the 30 s timeout while an IAM call
+    // is in flight, or a crash) never reaches the catch blocks that emit
+    // EnforcementErrors, and its buffered metrics are never flushed. After its
+    // retries the stream mapping skips the batch, which can leave a spend row
+    // stamped with no deny attached while later records on the row return at
+    // the stamp check. The function's own Errors metric counts those
+    // invocations, so the enforcement-errors alarm watches both. Enforcement
+    // lives in the home region, same as this stack, so the alarm can read the
+    // function's AWS/Lambda metric by its deterministic name.
+    const enforcementFailures = new cloudwatch.MathExpression({
+      expression: 'FILL(handled, 0) + FILL(invocations, 0)',
+      usingMetrics: {
+        handled: enforcementErrors.with({ statistic: 'Sum' }),
+        invocations: new cloudwatch.Metric({
+          namespace: 'AWS/Lambda',
+          metricName: 'Errors',
+          dimensionsMap: { FunctionName: `${stagePrefix}-bbg-enforcement` },
+          statistic: 'Sum',
+        }),
+      },
+      label: 'EnforcementErrors + failed enforcement invocations',
+      period: cdk.Duration.minutes(5),
+    });
     // N4 companion: the notify Lambda now emits `NotifyError` from its
     // handler-level catch — the single choke point every failed record passes
     // through (SES send, Cognito reverse-lookup, fetchBudget, etc. all funnel
@@ -219,7 +242,7 @@ export class ObservabilityStack extends cdk.Stack {
       }),
       new cloudwatch.Alarm(this, 'EnforcementErrorsAlarm', {
         alarmName: `${stagePrefix}-bbg-enforcement-errors`,
-        metric: enforcementErrors,
+        metric: enforcementFailures,
         threshold: 0,
         comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
         evaluationPeriods: 1,

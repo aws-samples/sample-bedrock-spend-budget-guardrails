@@ -50,6 +50,7 @@ import {
   highestCrossedWarn,
   resolveThresholds,
 } from '../shared/thresholds.js';
+import { stampedBudgetTarget } from '../shared/policies.js';
 
 const BUDGETS_TABLE = process.env.BUDGETS_TABLE!;
 const RUNNING_SPEND_TABLE = process.env.RUNNING_SPEND_TABLE!;
@@ -429,7 +430,12 @@ const formatTarget = (target: string): string => {
  * admin-watch and ops-fallback channels. Mirrors the USD/RPM/TPM branching
  * used in the user-self enforcement copy.
  */
-const enforcementTriggerLine = (row: SpendRow, limitUsd: number, pct: number): string => {
+const enforcementTriggerLine = (
+  row: SpendRow,
+  limitUsd: number,
+  pct: number,
+  spendUsd: number | undefined = row.spendUsd,
+): string => {
   const reason = row.enforcementReason ?? 'usd';
   const metric = row.enforcementMetric;
   if (reason === 'rpm' && metric) {
@@ -438,7 +444,7 @@ const enforcementTriggerLine = (row: SpendRow, limitUsd: number, pct: number): s
   if (reason === 'tpm' && metric) {
     return `  Trigger:   TPM rate limit — ${metric.value} tokens in ${metric.windowSeconds ?? 60}s ≥ ${metric.limit}\n`;
   }
-  const spend = typeof row.spendUsd === 'number' ? `$${row.spendUsd.toFixed(4)}` : '$0';
+  const spend = typeof spendUsd === 'number' ? `$${spendUsd.toFixed(4)}` : '$0';
   return `  Trigger:   USD spend ${spend} of $${limitUsd.toFixed(4)} (${pct.toFixed(0)}%)\n`;
 };
 
@@ -769,6 +775,22 @@ const handleSpendRow = async (row: SpendRow): Promise<void> => {
   const period = row.period ?? '';
   const appLink = APP_URL ? `\n\nView details: ${APP_URL}/me/spend` : '';
   const adminLink = APP_URL ? `\n\nReview on the Budgets page: ${APP_URL}/budgets` : '';
+  // An all-models / all-profiles deny is stamped with the principal's spend
+  // summed over the dimension (enforcementMetric); this row's own spend and
+  // model are only part of it, and the deny covers every model.
+  const wildDeny =
+    enforcementJustFired &&
+    !rateDeny &&
+    Boolean(row.enforcementMetric) &&
+    (stampedBudgetTarget(row) ?? '').endsWith('#*');
+  const denyTarget = wildDeny
+    ? (row.target ?? '').startsWith('profile#')
+      ? 'all inference profiles'
+      : 'all models'
+    : friendlyTarget;
+  const denySpend = wildDeny ? row.enforcementMetric!.value : spendUsd;
+  const denyLimit = wildDeny ? row.enforcementMetric!.limit : budget.limitUsd;
+  const denyPct = wildDeny && denyLimit > 0 ? (denySpend / denyLimit) * 100 : pct;
 
   // Track who we've already emailed for this event to prevent dupes
   // (e.g. an admin who is also the offending principal shouldn't get
@@ -897,10 +919,10 @@ const handleSpendRow = async (row: SpendRow): Promise<void> => {
             `agent. Investigate before requesting a release.${appLink}`;
         } else {
           // Default USD-breach copy (legacy behavior).
-          subject = `[BBG ${STAGE_PREFIX}] Bedrock access blocked: ${friendlyTarget}`;
+          subject = `[BBG ${STAGE_PREFIX}] Bedrock access blocked: ${denyTarget}`;
           bodyText =
-            `Your Bedrock spend on ${friendlyTarget} reached $${spendUsd.toFixed(4)} ` +
-            `against a budget of $${budget.limitUsd.toFixed(4)} (${pct.toFixed(0)}%) ` +
+            `Your Bedrock spend on ${denyTarget} reached $${denySpend.toFixed(4)} ` +
+            `against a budget of $${denyLimit.toFixed(4)} (${denyPct.toFixed(0)}%) ` +
             `for the period ${period}.\n\n` +
             `An IAM deny policy has been attached to your principal:\n  ${row.principal}\n\n` +
             `Future Bedrock invocations against this target will fail with AccessDeniedException ` +
@@ -946,13 +968,13 @@ const handleSpendRow = async (row: SpendRow): Promise<void> => {
     // enforcement reason so on-call admins know whether to investigate
     // a runaway loop (rate-triggered) or a budget overrun (USD).
     const reason = row.enforcementReason ?? 'usd';
-    const triggerLine = enforcementTriggerLine(row, budget.limitUsd, pct);
+    const triggerLine = enforcementTriggerLine(row, denyLimit, denyPct, wildDeny ? denySpend : row.spendUsd);
     for (const watcherEmail of watchers) {
       if (sentTo.has(watcherEmail.toLowerCase())) continue;
       await sendEnforcementEmail(
         {
           toEmail: watcherEmail,
-          subject: `[BBG ${STAGE_PREFIX}] [admin] Enforcement (${reason}): ${friendlyTarget} on ${row.principal}`,
+          subject: `[BBG ${STAGE_PREFIX}] [admin] Enforcement (${reason}): ${denyTarget} on ${row.principal}`,
           bodyText:
             `Enforcement just fired on a budget you're subscribed to as an admin watcher.\n\n` +
             `  Principal: ${row.principal}\n` +
@@ -985,7 +1007,7 @@ const handleSpendRow = async (row: SpendRow): Promise<void> => {
       await sendEnforcementEmail(
         {
           toEmail: OPS_FALLBACK,
-          subject: `[BBG ${STAGE_PREFIX}] [ops] Enforcement (${reason}): ${friendlyTarget} on ${row.principal}`,
+          subject: `[BBG ${STAGE_PREFIX}] [ops] Enforcement (${reason}): ${denyTarget} on ${row.principal}`,
           bodyText:
             `Enforcement just fired on a principal with no mapped operator account, so ` +
             `no user-self email was sent. Routed to the ops fallback mailbox.\n\n` +

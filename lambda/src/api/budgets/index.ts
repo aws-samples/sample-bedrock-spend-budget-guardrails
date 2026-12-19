@@ -764,13 +764,61 @@ export const handler = async (
 
     const released: { policyArn: string; period: string }[] = [];
     let reEnforced = false;
+    // A wildcard budget's deny can be stamped on several of the principal's
+    // rows. The first row with an ARN releases the policy and clears every
+    // other row's stamp of it, so a later row with the same ARN is done.
+    const releasedArns = new Set<string>();
     for (const row of stamped) {
       const policyArn = row.enforcementPolicyArn as string;
+      if (releasedArns.has(policyArn)) continue;
+      releasedArns.add(policyArn);
       const policyAccount = accountFromPolicyArn(policyArn);
       // route to the policy's home account for cross-account
       // enforcement policies.
       const iam = await iamForAccount(policyAccount);
       logger.info('release: iam client ready', { policyArn, policyAccount });
+      // Every row a wildcard budget covers stamps the same deny (the policy
+      // name uses the budget's target), so the principal's other rows of
+      // the period can carry this policy too. Clear those stamps the same
+      // guarded way, or enforcement would treat those rows as still denied.
+      // This runs after the detaches and BEFORE DeletePolicy: a deny
+      // re-applied after the delete re-creates the same name and stamps
+      // after this ran, so its stamp is kept. If one write fails, this row
+      // keeps its stamp and a retried release finds it again.
+      const clearSiblingStamps = async (): Promise<void> => {
+        // The ARN names the period, so only that period's rows can carry it.
+        const sk = String(row.sk);
+        const periodPrefix = sk.includes('#target#') ? sk.slice(0, sk.indexOf('#target#') + 1) : 'period#';
+        let siblingCursor: Record<string, unknown> | undefined;
+        do {
+          const page = await ddb.send(
+            new QueryCommand({
+              TableName: RUNNING_SPEND_TABLE,
+              KeyConditionExpression: 'principal = :p AND begins_with(sk, :pfx)',
+              FilterExpression: 'enforcementPolicyArn = :arn',
+              ExpressionAttributeValues: { ':p': row.principal, ':pfx': periodPrefix, ':arn': policyArn },
+              ExclusiveStartKey: siblingCursor,
+            }),
+          );
+          for (const sibling of page.Items ?? []) {
+            if (sibling.sk === row.sk) continue;
+            await ddb
+              .send(
+                new UpdateCommand({
+                  TableName: RUNNING_SPEND_TABLE,
+                  Key: { principal: sibling.principal, sk: sibling.sk },
+                  UpdateExpression: 'REMOVE enforcementPolicyArn',
+                  ConditionExpression: 'enforcementPolicyArn = :arn',
+                  ExpressionAttributeValues: { ':arn': policyArn },
+                }),
+              )
+              .catch((err) => {
+                if ((err as { name?: string }).name !== 'ConditionalCheckFailedException') throw err;
+              });
+          }
+          siblingCursor = page.LastEvaluatedKey as Record<string, unknown> | undefined;
+        } while (siblingCursor);
+      };
       try {
         // undefined: the policy itself is gone (an earlier release or rollover
         // deleted it and stopped before clearing the stamp), so nothing can be
@@ -778,6 +826,7 @@ export const handler = async (
         const ents = await listPolicyEntitiesIfExists(iam, policyArn);
         if (!ents) {
           logger.info('release: policy already deleted — clearing the stamp', { policyArn });
+          await clearSiblingStamps();
         } else {
           logger.info('release: listed entities', {
             users: (ents.PolicyUsers ?? []).map((u) => u.UserName),
@@ -795,6 +844,7 @@ export const handler = async (
               logger.info('release: detached role', { role: r.RoleName });
             }
           }
+          await clearSiblingStamps();
           const versions = await iam.send(new ListPolicyVersionsCommand({ PolicyArn: policyArn }));
           for (const v of versions.Versions ?? []) {
             if (v.IsDefaultVersion || !v.VersionId) continue;
@@ -812,6 +862,7 @@ export const handler = async (
         logger.error('Failed to release deny policy', { policyArn, err: (err as Error).message });
         return json(500, { error: 'Failed to release deny policy', detail: (err as Error).message });
       }
+
 
       // N1 release-latch: only clear the stamp if it STILL points at the ARN we
       // just released. If a concurrent enforcement re-stamped a fresh ARN (and

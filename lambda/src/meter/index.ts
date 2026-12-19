@@ -16,7 +16,7 @@ import {
   stripCrisPrefix,
 } from '../shared/arn.js';
 import { accountFromPrincipal, iamForAccount } from '../shared/iam-cross-account.js';
-import { ddb, oneHourFromNowEpoch } from '../shared/ddb.js';
+import { ddb } from '../shared/ddb.js';
 import {
   DEFAULTS_PRINCIPAL,
   DEFAULTS_TARGET,
@@ -52,7 +52,13 @@ const METER_DEDUP_TABLE = process.env.METER_DEDUP_TABLE!;
  * (up to 6 hours) and a redrive from the 14-day DLQ.
  */
 const DEDUP_TTL_SECONDS = 35 * 24 * 60 * 60;
-/** TTL a pending row gets when its drain fails: past the metering DLQ's 14-day retention. */
+/**
+ * TTL of a PendingMeter row, set when the log is parked and again when its
+ * drain fails: past the metering DLQ's 14-day retention. The row is the only
+ * copy of the usage, and the event that joins it (the CloudTrail event at
+ * identity-cache, or the identity-arrived drain) may come back only through
+ * a redrive of that DLQ.
+ */
 const PENDING_REDRIVE_TTL_SECONDS = 15 * 24 * 60 * 60;
 /** Attempts for a transaction that lost a race with another writer on the row. */
 const TRANSACTION_ATTEMPTS = 4;
@@ -792,7 +798,7 @@ const writePending = async (payload: MeterPayload): Promise<void> => {
   await ddb.send(
     new PutCommand({
       TableName: PENDING_METER_TABLE,
-      Item: { ...payload, ttl: oneHourFromNowEpoch() },
+      Item: { ...payload, ttl: Math.floor(Date.now() / 1000) + PENDING_REDRIVE_TTL_SECONDS },
     }),
   );
 };
@@ -802,6 +808,36 @@ const readPending = async (requestId: string): Promise<MeterPayload | undefined>
     new GetCommand({ TableName: PENDING_METER_TABLE, Key: { requestId }, ConsistentRead: true }),
   );
   return r.Item as MeterPayload | undefined;
+};
+
+/**
+ * Pushes a pending row's TTL past the metering DLQ's 14-day retention again,
+ * so a redrive of a failed identity-arrived drain still finds it. Best effort:
+ * the failure being handled may be DynamoDB itself.
+ */
+const extendPendingForRedrive = async (requestId: string): Promise<void> => {
+  await ddb
+    .send(
+      new UpdateCommand({
+        TableName: PENDING_METER_TABLE,
+        Key: { requestId },
+        UpdateExpression: 'SET #ttl = :ttl',
+        // Never create a stub: the log's own park may have committed
+        // and deleted the row meanwhile.
+        ConditionExpression: 'attribute_exists(requestId)',
+        ExpressionAttributeNames: { '#ttl': 'ttl' },
+        ExpressionAttributeValues: {
+          ':ttl': Math.floor(Date.now() / 1000) + PENDING_REDRIVE_TTL_SECONDS,
+        },
+      }),
+    )
+    .catch((ttlErr: unknown) => {
+      if ((ttlErr as { name?: string }).name === 'ConditionalCheckFailedException') return;
+      logger.warn('Could not extend the pending row TTL for a redrive', {
+        requestId,
+        err: (ttlErr as Error).message,
+      });
+    });
 };
 
 /**
@@ -996,8 +1032,8 @@ const processInvocation = async (log: BedrockInvocationLog): Promise<void> => {
     return;
   }
 
-  // The CloudTrail join missed. Before parking this in PendingMeter (1h TTL,
-  // after which the spend is lost), fall back to the identity the invocation
+  // The CloudTrail join missed. Before parking this in PendingMeter (15-day
+  // TTL, after which the spend is lost), fall back to the identity the invocation
   // log itself carries. This is what keeps an API whose CloudTrail eventName
   // we do not yet allowlist from silently dropping spend — the failure mode
   // observed for `Responses` before it was added.
@@ -1241,7 +1277,19 @@ export const handler = async (
   } else if (isIdentityArrivedEvent(event)) {
     // Drain pending meter rows now that the identity is known.
     const { requestId, principal } = event.detail;
-    const payload = await readPending(requestId);
+    let payload: MeterPayload | undefined;
+    try {
+      payload = await readPending(requestId);
+    } catch (err) {
+      logger.error('readPending failed during identity-arrived drain', {
+        requestId,
+        err: (err as Error).message,
+      });
+      // The pending row may be the only copy of the usage: keep it long
+      // enough for a redrive from the metering DLQ, as a failed commit does.
+      await extendPendingForRedrive(requestId);
+      throw err;
+    }
     ddbReads += 1; // readPending
     if (payload) {
       try {
@@ -1269,32 +1317,11 @@ export const handler = async (
         // The spend is not (fully) recorded and the pending row is the only
         // copy of the usage: keep it and fail the invocation, so Lambda's
         // async retries run the drain again and then the metering DLQ keeps
-        // the event for a redrive. Extend the row's 1-hour TTL past the DLQ's
-        // 14-day retention so a redrive still finds it (best effort: the
+        // the event for a redrive. Push the row's TTL past the DLQ's
+        // 14-day retention again so a redrive still finds it (best effort: the
         // failure may be DynamoDB itself). MeterDedup makes the re-commit of
         // any already-written row a no-op.
-        await ddb
-          .send(
-            new UpdateCommand({
-              TableName: PENDING_METER_TABLE,
-              Key: { requestId },
-              UpdateExpression: 'SET #ttl = :ttl',
-              // Never create a stub: the log's own park may have committed
-              // and deleted the row meanwhile.
-              ConditionExpression: 'attribute_exists(requestId)',
-              ExpressionAttributeNames: { '#ttl': 'ttl' },
-              ExpressionAttributeValues: {
-                ':ttl': Math.floor(Date.now() / 1000) + PENDING_REDRIVE_TTL_SECONDS,
-              },
-            }),
-          )
-          .catch((ttlErr: unknown) => {
-            if ((ttlErr as { name?: string }).name === 'ConditionalCheckFailedException') return;
-            logger.warn('Could not extend the pending row TTL for a redrive', {
-              requestId,
-              err: (ttlErr as Error).message,
-            });
-          });
+        await extendPendingForRedrive(requestId);
         throw err;
       }
       // The commit succeeded, or this requestId already has a MeterDedup

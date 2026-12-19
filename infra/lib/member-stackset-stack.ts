@@ -783,7 +783,7 @@ def handler(event, _ctx):
                   // (eventName 'Responses', eventCategory 'Management', managementEvent true,
                   // eventSource bedrock.amazonaws.com) carrying userIdentity + a requestID that
                   // matches the invocation-log record. Without them the meter writes to
-                  // PendingMeter, the row TTLs out after 1h, and the spend is silently lost --
+                  // PendingMeter, the row TTLs out after 15 days, and the spend is silently lost --
                   // reproduced before this fix.
                   "Responses",
                   "ChatCompletions",

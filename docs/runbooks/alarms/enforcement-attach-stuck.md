@@ -4,9 +4,9 @@
 
 CloudWatch alarm `<stage>-bbg-enforcement-attach-stuck` fires when the `bbg.EnforcementAttachStuck` metric is `> 0` for **1 evaluation period** of 5 minutes (`treatMissingData: NOT_BREACHING`). The metric increments each time the `enforcement` Lambda exhausted its in-process retry budget (3 attempts at 100ms / 400ms / 1600ms base delays with ±50% jitter) trying to attach a `bbg-deny-*` IAM policy after the policy ARN was already stamped onto the `RunningSpend` row.
 
-This is the dangerous failure mode: the spend row says "this principal has been enforced" (so subsequent stream records short-circuit out), but no IAM policy is actually attached. **The principal can keep invoking Bedrock past their budget until an operator manually re-attaches the policy.**
+This is the dangerous failure mode: the spend row says "this principal has been enforced", but no IAM policy is actually attached. While the row's budget is still over its block threshold in an open period, each later metered update of the row attaches the stamped policy again (once per enforcement invocation), so the principal's next request repairs it once IAM has recovered. If the stamped policy no longer exists, enforcement logs `Stamped deny cannot be attached` and raises this alarm instead. **Until then the principal can keep invoking Bedrock past their budget**; if the attach keeps failing, re-attach the policy by hand as below.
 
-The DynamoDB stream is configured for at-most-once delivery to the enforcement Lambda, so the record will not be re-processed automatically.
+The enforcement Lambda logs a failed record instead of failing its batch, so the stream does not redeliver it; only the row's next metered update, as above, attaches the deny again.
 
 Default threshold: `> 0` over 1 period.
 
@@ -30,7 +30,7 @@ The metric carries a `principal=<truncated arn>` dimension so you can tell at a 
 ```bash
 # Find the structured failure log lines and pull the affected principals + policy ARNs
 aws logs filter-log-events --log-group-name /aws/lambda/dev-bbg-enforcement-us-west-2 \
-  --filter-pattern '"Enforcement attach failed after retries"' \
+  --filter-pattern '?"Enforcement attach failed after retries" ?"Stamped deny cannot be attached" ?"Enforcement stamp write and stamp read both failed"' \
   --start-time $(($(date +%s) * 1000 - 21600000)) --region us-west-2 \
   | jq '.events[].message | fromjson? | {spendArn, policyArn, principal, err}'
 
@@ -48,7 +48,10 @@ aws iam get-user --user-name <name> --region us-west-2
 # or:
 aws iam get-role --role-name <name> --region us-west-2
 
-# Confirm the deny policy actually exists (it should — `ensurePolicy` runs before the stamp)
+# Confirm the deny policy actually exists. A `Stamped deny cannot be attached` line means
+# it (or the principal) is gone: there is nothing to attach, so release the budget
+# (POST /admin/budget/release) to clear the stamp; the next metered request over the
+# limit then creates and attaches a fresh deny.
 aws iam get-policy --policy-arn arn:aws:iam::<acct>:policy/bbg-deny-<hash>-<period> --region us-west-2
 
 # Count the principal's currently-attached customer-managed policies (10 = at quota)

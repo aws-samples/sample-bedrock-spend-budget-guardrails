@@ -67,6 +67,8 @@ const spendStamps = () =>
   ddbMock
     .commandCalls(UpdateCommand)
     .filter((c) => c.args[0].input.TableName === 'test-running-spend')
+    // Stamp writes only, not the attached-marker write that follows an attach.
+    .filter((c) => !String(c.args[0].input.UpdateExpression ?? '').startsWith('SET enforcementAttachedArn'))
     .map((c) => c.args[0].input.Key);
 
 beforeEach(() => {

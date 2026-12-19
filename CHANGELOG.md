@@ -8,9 +8,29 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-18
+
+A minor release, by the definitions at the top of this file: it adds the `WildcardSpendReadFailed` metric and the `enforcementStampId` and `enforcementAttachedArn` attributes on spend rows, widens the `<stage>-bbg-enforcement-errors` alarm, and changes when all-models and all-profiles budgets deny. No install needs operator action to upgrade; read the upgrade notes below.
+
+### Changed
+
+- An all-models (`model#*`) or all-profiles (`profile#*`) budget is now compared with the principal's spend in the period summed over every model (or profile) row, not with the one model whose spend just changed. Before, a principal who used several models could spend up to that many times the limit with no deny. If the read of the sum fails, the row's own spend is used and the new `WildcardSpendReadFailed` metric counts it. The "access blocked" email and the admin-watch and ops copies of a wildcard deny name all models (or all inference profiles) and show the summed spend. Known limits: a model whose own exact budget uses another window is booked under that window and is not in the sum; threshold warnings are still computed per model row, so a principal who spreads spend over several models can be denied with no earlier warning; and a wildcard deny that is stamped on several model rows sends one "access blocked" email per row.
+- Upgrade note: a principal whose summed spend on an all-models or all-profiles deny budget is already past its block threshold is denied on its next request after the upgrade, mid-period.
+- The `<stage>-bbg-enforcement-errors` alarm also counts enforcement invocations that died (the 30 s timeout or a crash), from the function's `AWS/Lambda` `Errors` metric, and a stamp write that fails now counts in `EnforcementErrors`. Either can leave a spend row stamped with no deny attached.
+- A deny stamp now carries `enforcementStampId`, the id of the enforcement call that wrote it, so a call can tell its own write, whose response was lost, from an older stamp of the same policy. Once the deny is attached, enforcement records `enforcementAttachedArn` on the row.
+- Parked invocations (`PendingMeter` rows, waiting for their CloudTrail identity) now keep for 15 days instead of 1 hour, so a redrive of the metering DLQ within its 14-day retention still books their spend. A failed read of a parked row during its drain also keeps it for 15 days, as a failed commit already did. A log whose CloudTrail event never arrives now stays parked for 15 days.
+
+### Fixed
+
+- A spend row stamped with a deny that is not attached (an invocation died between the stamp and the attach, or its retry failed) gets the deny attached on its next metered update, while that row's budget is still over its block threshold in an open, unpaused period: one attach, after which `enforcementAttachedArn` records it and later updates make no IAM call. Before, a stamped row was never evaluated again, so the principal kept spending until the period ended, and the runbook's "write a small update to the row" re-trigger did nothing. If the stamped policy no longer exists, enforcement logs `Stamped deny cannot be attached` and raises `EnforcementAttachStuck`; releasing the budget clears the stamp.
+- `POST /admin/budget/release` (of one model, or of the all-models budget itself) also clears the deleted deny's stamp from the principal's other rows of that period that carry it, so their over-limit spend is denied again. Before, those rows kept naming the deleted policy and were never denied again that period. A release whose deny is stamped on several rows releases the policy once and answers `released: true`.
+- A release that overlapped enforcement of an older record of the same spend row no longer leaves a deny attached that no spend row records (only a manual IAM detach could clear it).
+- A stamp write that was refused or failed, when reading the row back also fails, now raises `EnforcementAttachStuck` and `EnforcementErrors` instead of only a log line.
+- A deny budget whose principal has no IAM user or role to attach to (for example a `principal#sessionTag/...` budget with a `condition`) now raises `EnforcementUnattachable` instead of creating a deny policy attached to nothing and reporting the principal as denied. Upgrade note: a row an earlier version stamped that way stays shown as denied until the period rolls over or the budget is released.
+
 ## [2.0.0] - 2026-12-18
 
-A major release, by the `docs/releasing.md` table: the `bbg:enableBudgetsAction` context key no longer turns on what it named, and the `BudgetsActionSyncFailures` metric is no longer emitted. Both are listed under Breaking. No install needs operator action to upgrade; read the upgrade note below. It also fixes a period-rollover bug that kept every home-account deny in place after its period closed.
+A major release, by the definitions at the top of this file: the `bbg:enableBudgetsAction` context key no longer turns on what it named, and the `BudgetsActionSyncFailures` metric is no longer emitted. Both are listed under Breaking. No install needs operator action to upgrade; read the upgrade note below. It also fixes a period-rollover bug that kept every home-account deny in place after its period closed.
 
 ### Breaking
 
@@ -335,7 +355,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.1.0
 [2.0.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.0.0
 [1.9.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.9.0
 [1.8.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v1.8.0

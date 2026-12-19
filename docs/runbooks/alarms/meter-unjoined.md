@@ -52,7 +52,7 @@ aws dynamodb scan --table-name dev-bbg-pending-meter --region us-west-2 --select
   npx tsx scripts/drain-pending.ts
   ```
 
-Acceptance: `bbg.MeterUnjoined` returns to 0 within 10 minutes and the `PendingMeter` table count stops growing. Rows for requests metered from the invocation log's own identity (`MeterIdentityFromLog`) whose API has no CloudTrail event stay until their 1-hour TTL, so the count need not reach 0.
+Acceptance: `bbg.MeterUnjoined` returns to 0 within 10 minutes and the `PendingMeter` table count stops growing. Rows for requests metered from the invocation log's own identity (`MeterIdentityFromLog`) whose API has no CloudTrail event stay until their 15-day TTL, so the count need not reach 0.
 
 ## Related Lambda runbooks
 

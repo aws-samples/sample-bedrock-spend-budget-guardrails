@@ -19,7 +19,7 @@ The data planes have layered protection: every DynamoDB table has Point-in-Time 
 | IdentityCache DDB (`prod-bbg-identity-cache`) | 1 hour | 1 hour | PITR. TTL-bounded (≤ 15 days), so stale-after-restore rows self-evict. |
 | Pricing DDB (`prod-bbg-pricing`) | 24 hours | 4 hours | PITR. Daily `pricing-refresher` Lambda re-populates from AWS Pricing API on its own — restore is optional. |
 | InferenceProfiles DDB (`prod-bbg-inference-profiles`) | 24 hours | 4 hours | PITR. Daily `inference-profile-refresher` Lambda re-populates from `bedrock:ListInferenceProfiles` — restore is optional. |
-| PendingMeter DDB (`prod-bbg-pending-meter`) | 1 hour | 1 hour | PITR. TTL-bounded (≤ 24 hours); stuck rows are drained by `scripts/drain-pending.ts`. |
+| PendingMeter DDB (`prod-bbg-pending-meter`) | 1 hour | 1 hour | PITR. TTL-bounded (15 days, past the metering DLQ's 14-day retention); stuck rows are drained by `scripts/drain-pending.ts`. |
 | AgentSessions DDB (`prod-bbg-agent-sessions`) | 1 hour | 1 hour | PITR. TTL-bounded; sessions short-lived. |
 | PasskeyNicknames DDB (`prod-bbg-passkey-nicknames`) | 24 hours | 4 hours | PITR. Cosmetic data (user-chosen nicknames); credential identity itself lives in Cognito. |
 | LedgerBucket (`prod-bbg-ledger-<home-account>-us-west-2`) | 0 (versioned writes) | 1 hour | S3 versioning + KMS-CMK + lifecycle to Glacier IR at day 180. |

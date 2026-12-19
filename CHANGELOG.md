@@ -8,6 +8,14 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-19
+
+A patch release, by the definitions at the top of this file: a docs fix. No code, configuration or behaviour changes.
+
+### Fixed
+
+- Docs: the gateway runbook (`docs/runbooks/gateway.md`) said it was not known whether a user can delete their own `custom:team` and so make `bbg:team` fall back to `default`. It was tested: with this sample's app client, which can't write `custom:team`, Cognito refuses `DeleteUserAttributes` for it with `NotAuthorizedException`. Team-keyed denies are not affected. Keep `custom:team` out of the write attributes of any app client you add yourself.
+
 ## [2.2.0] - 2026-12-19
 
 A minor release, by the definitions at the top of this file: a security fix for the optional gateway. Users can no longer change their own email, and the gateway refuses calls it can't pin to the user's own identity. No `bbg:*` key, key schema, route or metric changes. If you deployed the gateway, read the upgrade note below before you upgrade.
@@ -364,7 +372,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.2.1...HEAD
+[2.2.1]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.2.1
 [2.2.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.2.0
 [2.1.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.1.0
 [2.0.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.0.0

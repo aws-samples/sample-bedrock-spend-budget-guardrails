@@ -26,9 +26,12 @@ export const canonicalizeIamArn = (arn: string): string => {
 };
 
 /** extract the 12-digit account ID from a principal ARN.
- *  Mirrors `accountFromPrincipal` in lambda/src/shared/iam-cross-account.ts.
+ *  Mirrors `accountFromPrincipal` in lambda/src/shared/iam-cross-account.ts,
+ *  including its anchor: only a bare IAM/STS ARN or a `principal#<arn>` key
+ *  carries an account, so ARN-looking text inside another key (a session-tag
+ *  value, say) is never shown as that account.
  *  Returns the empty string when no account segment is present. */
 export const accountFromPrincipal = (principal: string): string => {
-  const match = /arn:aws:(?:iam|sts)::(\d+):/.exec(principal);
+  const match = /^(?:principal#)?arn:aws:(?:iam|sts)::(\d+):/.exec(principal);
   return match ? match[1] : '';
 };

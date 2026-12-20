@@ -1,7 +1,7 @@
 import { QueryCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { ddb } from '../../shared/ddb.js';
-import { callerActivityKeys, callerScope, json, requireAdmin, scopeAllows } from '../../shared/api.js';
+import { callerActivityKeys, callerScope, isAdminScope, json, requireAdmin, scopeAllows } from '../../shared/api.js';
 import { accountFromPrincipal } from '../../shared/iam-cross-account.js';
 
 const PRINCIPALS_SEEN_TABLE = process.env.PRINCIPALS_SEEN_TABLE!;
@@ -22,6 +22,12 @@ const DEFAULT_HOURS = 1;
 
 /** Activity sort key shape: `ts#<iso>#<uuid>` (see shared/activity.ts). */
 const ACTIVITY_SK_RE = /^ts#\d{4}-\d{2}-\d{2}T/;
+/**
+ * Upper bound on a cursor's sort key. Real keys are ~64 chars; DynamoDB
+ * rejects an ExclusiveStartKey sort key over 1024 bytes (ValidationException),
+ * so anything longer than this is forged. 256 UTF-16 units ≤ 1024 UTF-8 bytes.
+ */
+const ACTIVITY_SK_MAX_LEN = 256;
 
 /**
  * Encode a DynamoDB LastEvaluatedKey into an opaque page cursor carrying ONLY
@@ -48,6 +54,7 @@ const decodeActivityCursor = (
   try {
     const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { sk?: unknown };
     if (typeof parsed.sk !== 'string' || !ACTIVITY_SK_RE.test(parsed.sk)) return undefined;
+    if (parsed.sk.length > ACTIVITY_SK_MAX_LEN) return undefined;
     return { principal, sk: parsed.sk };
   } catch {
     return undefined;
@@ -71,14 +78,63 @@ const SELF_DETAIL_ALLOWLIST = [
   'username',
 ] as const;
 
+const isScalar = (v: unknown): boolean => v === null || typeof v !== 'object';
+
+/**
+ * The allowlist is shallow, so an allowlisted key may only carry a scalar or
+ * an array of scalars. A DynamoDB set (SS/NS, a JS Set) counts as an array of
+ * its members. An object (or an array of objects) under it could nest denied
+ * fields and is dropped rather than returned by reference.
+ */
+const selfSafeValue = (v: unknown): unknown => {
+  if (isScalar(v)) return v;
+  const list = v instanceof Set ? [...v] : v;
+  return Array.isArray(list) && list.every(isScalar) ? list : undefined;
+};
+
 const redactDetailForSelf = (detail: unknown): Record<string, unknown> => {
   if (!detail || typeof detail !== 'object') return {};
   const src = detail as Record<string, unknown>;
   const out: Record<string, unknown> = {};
   for (const k of SELF_DETAIL_ALLOWLIST) {
-    if (src[k] !== undefined) out[k] = src[k];
+    const v = src[k] === undefined ? undefined : selfSafeValue(src[k]);
+    if (v !== undefined) out[k] = v;
   }
   return out;
+};
+
+/**
+ * Lambda rejects a synchronous response above 6 MB. /admin/identities pages
+ * its body below this budget (headroom for headers and the proxy envelope,
+ * which re-encodes the body as a JSON string) and returns a cursor for the rest.
+ */
+const MAX_IDENTITIES_BODY_BYTES = 5 * 1024 * 1024;
+
+/** Identities order: newest lastSeen first, principal as the tiebreak. */
+const compareIdentities = (
+  a: { principal: string; lastSeen?: string },
+  b: { principal: string; lastSeen?: string },
+): number => (b.lastSeen ?? '').localeCompare(a.lastSeen ?? '') || a.principal.localeCompare(b.principal);
+
+/**
+ * Identities cursor: `{ l, p }` = lastSeen + principal of the last row
+ * returned. The next page is every visible row after that position in
+ * compareIdentities order, so a forged cursor at worst skips the caller's own rows.
+ */
+const encodeIdentitiesCursor = (r: PrincipalRow): string =>
+  Buffer.from(JSON.stringify({ l: r.lastSeen ?? '', p: r.principal }), 'utf8').toString('base64url');
+
+const decodeIdentitiesCursor = (
+  raw: string | undefined,
+): { principal: string; lastSeen: string } | undefined => {
+  if (!raw) return undefined;
+  try {
+    const c = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { l?: unknown; p?: unknown };
+    if (typeof c.l !== 'string' || typeof c.p !== 'string' || !c.p) return undefined;
+    return { principal: c.p, lastSeen: c.l };
+  } catch {
+    return undefined;
+  }
 };
 
 const parsePeriodHours = (raw: string | undefined): number => {
@@ -91,7 +147,7 @@ const parsePeriodHours = (raw: string | undefined): number => {
 };
 
 /**
- * Central-feed cursor: `{ b, sk?, p?, f }`.
+ * Central-feed cursor: `{ b, sk?, p?, f, d? }`.
  *   b = bucket to resume at (`day#YYYY-MM-DD`)
  *   sk + p = the within-bucket GSI resume position. Both are required together:
  *     a Query against the byDay GSI needs an ExclusiveStartKey carrying the
@@ -100,6 +156,9 @@ const parsePeriodHours = (raw: string | undefined): number => {
  *   f = the window FLOOR bucket, carried so the `days` window stays stable
  *     across pages (otherwise re-anchoring to `b` each page would slide the
  *     window arbitrarily far back).
+ *   d = the `days` the first page asked for, so every page reports the window
+ *     it walks rather than whatever `days` the follow-up request carries.
+ *     Optional for cursors issued before it existed (those fall back to qs.days).
  * All fields validated on decode; table/index names are never sourced from the
  * token. Wildcard-only route, but validate anyway in case the gate is loosened.
  */
@@ -110,6 +169,7 @@ interface AdminCursor {
   sk?: string;
   p?: string;
   f: string;
+  d?: number;
 }
 
 const encodeAdminCursor = (c: AdminCursor): string =>
@@ -123,6 +183,7 @@ const decodeAdminCursor = (raw: string | undefined): AdminCursor | undefined => 
       sk?: unknown;
       p?: unknown;
       f?: unknown;
+      d?: unknown;
     };
     if (typeof c.b !== 'string' || !BUCKET_RE.test(c.b)) return undefined;
     if (typeof c.f !== 'string' || !BUCKET_RE.test(c.f)) return undefined;
@@ -138,9 +199,21 @@ const decodeAdminCursor = (raw: string | undefined): AdminCursor | undefined => 
     if (hasSk !== hasP) return undefined;
     if (hasSk && (typeof c.sk !== 'string' || !ACTIVITY_SK_RE.test(c.sk))) return undefined;
     if (hasP && (typeof c.p !== 'string' || !c.p)) return undefined;
+    // d is a clamped `days`, and the walk from b down to f fits inside it.
+    if (
+      c.d !== undefined &&
+      (typeof c.d !== 'number' ||
+        !Number.isInteger(c.d) ||
+        c.d < 1 ||
+        c.d > 365 ||
+        bucketTime(c.b) - bucketTime(c.f) > (c.d - 1) * 86400_000)
+    ) {
+      return undefined;
+    }
     return {
       b: c.b,
       f: c.f,
+      d: typeof c.d === 'number' ? c.d : undefined,
       sk: typeof c.sk === 'string' ? c.sk : undefined,
       p: typeof c.p === 'string' ? c.p : undefined,
     };
@@ -174,13 +247,21 @@ const handleAdminActivity = async (
 ): Promise<APIGatewayProxyResultV2> => {
   if (!PRINCIPAL_ACTIVITY_TABLE) return json(200, { items: [], days: 0 });
   const qs = event.queryStringParameters ?? {};
-  const limit = Math.min(Math.max(parseInt(qs.limit ?? '50', 10) || 50, 1), 200);
-  // Up to the full 365-day activity retention. The per-invocation MAX_BUCKET_QUERIES
-  // cap + mid-walk cursor bound the work per request regardless of the window.
-  const days = Math.min(Math.max(parseInt(qs.days ?? '7', 10) || 7, 1), 365);
-  const typeFilter = qs.type && qs.type.length <= 64 ? qs.type : undefined;
+  // NaN (missing/non-numeric) falls back to the default; an explicit 0 clamps to 1.
+  const rawLimit = parseInt(qs.limit ?? '50', 10);
+  const limit = Math.min(Math.max(Number.isNaN(rawLimit) ? 50 : rawLimit, 1), 200);
+  // Reject an over-long type rather than dropping it: no filter would return
+  // every type as if it matched.
+  if (qs.type && qs.type.length > 64) return json(400, { error: 'type must be at most 64 characters' });
+  const typeFilter = qs.type || undefined;
 
   const cursor = decodeAdminCursor(qs.cursor);
+  // Up to the full 365-day activity retention. The per-invocation MAX_BUCKET_QUERIES
+  // cap + mid-walk cursor bound the work per request regardless of the window.
+  // A resumed page walks (and so reports) the window of the page that issued the cursor.
+  // NaN (missing/non-numeric) falls back to the default; an explicit 0 clamps to 1.
+  const rawDays = parseInt(qs.days ?? '7', 10);
+  const days = cursor?.d ?? Math.min(Math.max(Number.isNaN(rawDays) ? 7 : rawDays, 1), 365);
   // Walk window. First page: anchor today, floor at today-(days-1). Resumed
   // page: both come from the cursor so the window is STABLE across pagination
   // (days = total reach, not per-page). Read the clock ONCE: two reads can
@@ -266,7 +347,12 @@ const handleAdminActivity = async (
       actor: it.actor,
       accountId: it.accountId,
     })),
-    cursor: resume ? encodeAdminCursor({ ...resume, f: floorBucket }) : undefined,
+    // A chain started by a cursor without `d` (issued before `d` existed) stays
+    // without it: its real window is unknown, and a guessed `d` could fail the
+    // span check and restart the walk.
+    cursor: resume
+      ? encodeAdminCursor({ ...resume, f: floorBucket, d: cursor && cursor.d === undefined ? undefined : days })
+      : undefined,
     days,
   });
 };
@@ -278,15 +364,15 @@ const handleAdminActivity = async (
  * per-key Queries, sorts newest-first, redacts actor→byAdmin + detail→allowlist,
  * and never 403s (unmapped users get an empty, unmapped:true response).
  *
- * The `{ i, sk }` cursor indexes into the CALLER-DERIVED key list (re-derived
- * from claims every page) plus a sort key — it can never name a principal, so a
- * forged cursor at worst pages the caller's own timeline.
+ * Not paginated: it returns the newest `limit` (max 200) events and takes no
+ * cursor. A caller's own history is bounded and one page is the design (the
+ * SPA's `myActivity` says the same); raise `limit` rather than add a cursor.
  */
 const handleMyActivity = async (
   event: APIGatewayProxyEventV2WithJWTAuthorizer,
 ): Promise<APIGatewayProxyResultV2> => {
   if (!PRINCIPAL_ACTIVITY_TABLE) return json(200, { items: [], unmapped: true, mappedPrincipal: false });
-  const { keys, mapped } = callerActivityKeys(event);
+  const { keys, mapped, legacyUserKey, usernames } = callerActivityKeys(event);
   if (keys.length === 0) {
     return json(200, { items: [], unmapped: true, mappedPrincipal: false });
   }
@@ -294,21 +380,41 @@ const handleMyActivity = async (
 
   // Query each of the caller's keys (bounded), merge, sort desc, truncate.
   // Each key is a distinct partition; we over-fetch `limit` from each then trim.
+  // A page can stop short of `limit` at DynamoDB's 1 MB response cap (it then
+  // carries a LastEvaluatedKey), so keep reading that key until it has `limit`
+  // rows or is drained — else older rows from other keys would fill the gap.
+  const queryKey = async (principal: string): Promise<Record<string, unknown>[]> => {
+    const rows: Record<string, unknown>[] = [];
+    let exclusiveStartKey: Record<string, unknown> | undefined;
+    do {
+      const r = await ddb.send(
+        new QueryCommand({
+          TableName: PRINCIPAL_ACTIVITY_TABLE,
+          KeyConditionExpression: 'principal = :p',
+          ExpressionAttributeValues: { ':p': principal },
+          ScanIndexForward: false,
+          Limit: limit - rows.length,
+          ExclusiveStartKey: exclusiveStartKey,
+        }),
+      );
+      for (const it of r.Items ?? []) rows.push(it);
+      exclusiveStartKey = r.LastEvaluatedKey;
+    } while (exclusiveStartKey && rows.length < limit);
+    return rows;
+  };
+  // A failed key fails the request (a 5xx, as on the admin activity routes):
+  // swallowing it would serve a partial timeline as complete.
   const perKey = await Promise.all(
-    keys.map((principal) =>
-      ddb
-        .send(
-          new QueryCommand({
-            TableName: PRINCIPAL_ACTIVITY_TABLE,
-            KeyConditionExpression: 'principal = :p',
-            ExpressionAttributeValues: { ':p': principal },
-            ScanIndexForward: false,
-            Limit: limit,
-          }),
-        )
-        .then((r) => r.Items ?? [])
-        .catch(() => [] as Record<string, unknown>[]),
-    ),
+    keys.map(async (principal) => {
+      const items = await queryKey(principal);
+      // The legacy user#<email> partition is keyed on an admin-typed address and
+      // may hold another user's rows: keep only those naming the caller.
+      if (principal !== legacyUserKey) return items;
+      return items.filter((it) => {
+        const username = (it.detail as { username?: unknown } | null | undefined)?.username;
+        return typeof username === 'string' && usernames.includes(username);
+      });
+    }),
   );
   const merged = perKey
     .flat()
@@ -341,6 +447,9 @@ export const handler = async (
   // ---- everything below this line is admin-only ----
   if (!requireAdmin(event)) return json(403, { error: 'Forbidden' });
   const scope = callerScope(event);
+  // Empty scope = no admin rights at all (legacy `Admins`, a BBG-Admin-* group
+  // naming no account, or `bbg:scope` of `[]`).
+  if (!isAdminScope(scope)) return json(403, { error: 'Forbidden' });
 
   // Central cross-principal activity feed. WILDCARD-ONLY: a large share of rows
   // are keyed on principals accountFromPrincipal can't resolve (user#, sso-user#,
@@ -418,16 +527,34 @@ export const handler = async (
   } while (exclusiveStartKey);
 
   // per-account admins only see identities whose principal ARN
-  // names an account in their scope.
+  // names an account in their scope, and whose key itself does too: the
+  // per-principal timeline is scope-guarded on the key alone (fail-closed
+  // for non-ARN keys), so a row listed on principalArn only could not be
+  // opened.
   const visible = scope.isWildcard
     ? items
-    : items.filter((r) => scopeAllows(scope, accountFromPrincipal(r.principalArn ?? r.principal)));
+    : items.filter(
+        (r) =>
+          // An empty principalArn counts as missing (F-05), and the row's key must
+          // also be in scope, the same check the timeline guard applies (F-08).
+          scopeAllows(scope, accountFromPrincipal(r.principalArn || r.principal)) &&
+          scopeAllows(scope, accountFromPrincipal(r.principal)),
+      );
+
+  // Resume after the cursor's position, if any.
+  const after = decodeIdentitiesCursor(event.queryStringParameters?.cursor);
+  const pending = visible
+    .sort(compareIdentities)
+    .filter((r) => !after || compareIdentities(r, after) > 0);
 
   // Map to the response shape the SPA expects. `eventTime` is preserved
   // for back-compat with the original handler — it now means lastSeen.
-  const responseItems = visible
-    .sort((a, b) => (b.lastSeen ?? '').localeCompare(a.lastSeen ?? ''))
-    .map((r) => ({
+  // Stop before the body outgrows the Lambda response limit and hand back
+  // a cursor for the remaining rows (never silently truncates).
+  const responseItems: Array<PrincipalRow & { eventTime?: string }> = [];
+  let bodyBytes = 0;
+  for (const r of pending) {
+    const item = {
       principal: r.principal,
       principalType: r.principalType,
       principalArn: r.principalArn,
@@ -435,7 +562,16 @@ export const handler = async (
       firstSeen: r.firstSeen,
       lastSeen: r.lastSeen,
       eventTime: r.lastSeen,
-    }));
+    };
+    // Size as it appears inside the proxy envelope, plus the separating comma.
+    bodyBytes += Buffer.byteLength(JSON.stringify(JSON.stringify(item)), 'utf8') + 1;
+    if (bodyBytes > MAX_IDENTITIES_BODY_BYTES && responseItems.length > 0) break;
+    responseItems.push(item);
+  }
+  const cursor =
+    responseItems.length < pending.length
+      ? encodeIdentitiesCursor(pending[responseItems.length - 1])
+      : undefined;
 
-  return json(200, { items: responseItems, periodHours });
+  return json(200, { items: responseItems, cursor, periodHours });
 };

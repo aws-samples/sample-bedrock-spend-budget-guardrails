@@ -7,7 +7,13 @@ export const json = (statusCode: number, body: unknown): APIGatewayProxyResultV2
     'access-control-allow-origin': '*',
     'access-control-allow-headers': 'authorization, content-type',
   },
-  body: JSON.stringify(body),
+  // DynamoDB set attributes (SS/NS) unmarshal to JS Sets, which JSON.stringify
+  // would emit as `{}`; serialize them as arrays instead. An N outside the
+  // safe-integer range unmarshals as a bigint, which JSON.stringify rejects;
+  // emit its exact decimal string.
+  body: JSON.stringify(body, (_key, value: unknown) =>
+    value instanceof Set ? [...value] : typeof value === 'bigint' ? value.toString() : value,
+  ),
 });
 
 export const noContent = (): APIGatewayProxyResultV2 => ({
@@ -62,7 +68,7 @@ export const callerScope = (event: APIGatewayProxyEventV2WithJWTAuthorizer): Cal
       if (Array.isArray(parsed)) {
         const ids = (parsed as unknown[]).filter((v): v is string => typeof v === 'string');
         if (ids.includes('*')) return { accounts: ['*'], isWildcard: true };
-        return { accounts: ids, isWildcard: false };
+        return { accounts: ids.filter((id) => /^\d{12}$/.test(id)), isWildcard: false };
       }
     } catch {
       /* fall through to legacy compat below */
@@ -131,7 +137,10 @@ export const callerPrincipalKey = (
  *     (created/updated/disabled/enabled/deleted/groups/password-reset) here.
  *   - `user#<email>` — COMPATIBILITY read only: matches user.created rows
  *     written before api/users was fixed to key on the UUID. Safe to drop once
- *     the 1-year activity TTL has cycled past that fix's deploy date.
+ *     the 1-year activity TTL has cycled past that fix's deploy date. That
+ *     address was whatever the admin typed at creation, so the partition can
+ *     hold another user's row: it is returned as `legacyUserKey`, and only its
+ *     rows whose `detail.username` is in `usernames` describe the caller.
  *   - `principal#sso-user#<email>` (+ lowercased) — the meter's identity-lens key
  *
  * SECURITY: `email` is mutable, and the app client could once write it, so an
@@ -141,12 +150,13 @@ export const callerPrincipalKey = (
  * clears that flag on a self-service email change. `sourceIdentity#` lens rows
  * are not derivable from any claim and are intentionally out of scope.
  *
- * Returns `{ keys, mapped }` where `mapped` is true iff a `bbg:principal` claim
- * resolved (so the UI can distinguish "no IAM mapping" from "no activity yet").
+ * Returns `{ keys, mapped, legacyUserKey, usernames }` where `mapped` is true
+ * iff a `bbg:principal` claim resolved (so the UI can distinguish "no IAM
+ * mapping" from "no activity yet").
  */
 export const callerActivityKeys = (
   event: APIGatewayProxyEventV2WithJWTAuthorizer,
-): { keys: string[]; mapped: boolean } => {
+): { keys: string[]; mapped: boolean; legacyUserKey?: string; usernames: string[] } => {
   const c = claims(event);
   const str = (k: string): string | undefined =>
     typeof c[k] === 'string' && (c[k] as string) ? (c[k] as string) : undefined;
@@ -161,13 +171,16 @@ export const callerActivityKeys = (
   // The JWT authorizer serializes email_verified as the string 'true'/'false'.
   const emailVerified = c['email_verified'] === 'true';
   const email = str('email');
+  let legacyUserKey: string | undefined;
   if (email && emailVerified) {
+    if (!keys.has(`user#${email}`)) legacyUserKey = `user#${email}`;
     keys.add(`user#${email}`);
     keys.add(`principal#sso-user#${email}`);
     keys.add(`principal#sso-user#${email.toLowerCase()}`);
   }
 
-  return { keys: [...keys], mapped: Boolean(principalKey) };
+  const usernames = [str('cognito:username'), str('sub')].filter((u): u is string => Boolean(u));
+  return { keys: [...keys], mapped: Boolean(principalKey), legacyUserKey, usernames };
 };
 
 export interface CallerIdentity {

@@ -39,6 +39,25 @@ describe('GET /admin/identities', () => {
     expect(r.statusCode).toBe(403);
   });
 
+  // Empty scope = no admin rights at all: an admin-looking group that yields
+  // no accounts (or a bbg:scope of []) is refused before any table scan.
+  it.each<[string, Record<string, string | string[]>]>([
+    ['legacy Admins group', { 'cognito:groups': ['Admins'] }],
+    ['BBG-Admin-* group that names no account', { 'cognito:groups': ['BBG-Admin-Foo'] }],
+    ['bbg:scope of [] overriding a wildcard group', { 'cognito:groups': ['BBG-Admin-Wildcard'], 'bbg:scope': '[]' }],
+  ])('forbids an empty-scope caller (%s) without scanning PrincipalsSeen', async (_label, claims) => {
+    ddbSendMock.mockResolvedValue({ Items: [{ principal: 'arn:aws:iam::111122223333:role/a' }] });
+    const event = {
+      routeKey: 'GET /admin/identities',
+      requestContext: { authorizer: { jwt: { claims } } },
+      queryStringParameters: {},
+    } as unknown as APIGatewayProxyEventV2WithJWTAuthorizer;
+    const r = (await handler(event)) as { statusCode: number; body: string };
+    expect(r.statusCode).toBe(403);
+    expect(JSON.parse(r.body)).toEqual({ error: 'Forbidden' });
+    expect(ddbSendMock).not.toHaveBeenCalled();
+  });
+
   it('defaults to 1h window when periodHours is absent and scans with the right threshold', async () => {
     ddbSendMock.mockResolvedValueOnce({ Items: [] });
     const r = (await handler(adminEvent())) as { statusCode: number; body: string };
@@ -129,6 +148,31 @@ describe('GET /admin/identities', () => {
     const body = JSON.parse(r.body) as { items: Array<{ principal: string }> };
     expect(body.items).toHaveLength(2);
     expect(ddbSendMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows a per-account admin an in-scope ARN-keyed row whose principalArn is empty', async () => {
+    const principal = 'principal#arn:aws:iam::123456789012:role/x';
+    ddbSendMock.mockResolvedValueOnce({
+      Items: [
+        {
+          principal,
+          principalType: 'AssumedRole',
+          principalArn: '',
+          lastSeen: '2026-05-17T08:00:00.000Z',
+        },
+      ],
+    });
+    const scopedEvent = {
+      requestContext: {
+        authorizer: { jwt: { claims: { 'cognito:groups': ['BBG-Admin-123456789012'] } } },
+      },
+      queryStringParameters: {},
+    } as unknown as APIGatewayProxyEventV2WithJWTAuthorizer;
+    const r = (await handler(scopedEvent)) as { statusCode: number; body: string };
+    expect(r.statusCode).toBe(200);
+    // The row key names an account in the caller's scope, so the row is listed.
+    const body = JSON.parse(r.body) as { items: Array<{ principal: string }> };
+    expect(body.items.map((i) => i.principal)).toEqual([principal]);
   });
 });
 
@@ -222,6 +266,86 @@ describe('GET /admin/principal-activity', () => {
     const cmd = ddbSendMock.mock.calls[0][0] as { input: { ExclusiveStartKey?: Record<string, unknown> } };
     // Malformed sk → no ExclusiveStartKey (fail-safe: start from newest page).
     expect(cmd.input.ExclusiveStartKey).toBeUndefined();
+  });
+
+  it('ignores a forged cursor whose sk exceeds the DynamoDB key-size limit rather than erroring', async () => {
+    // DynamoDB rejects an ExclusiveStartKey whose sort key is over 1024 bytes
+    // with a ValidationException before reading anything.
+    ddbSendMock.mockImplementation(async (cmd: { input: { ExclusiveStartKey?: { sk?: unknown } } }) => {
+      const sk = cmd.input.ExclusiveStartKey?.sk;
+      if (typeof sk === 'string' && Buffer.byteLength(sk, 'utf8') > 1024) {
+        throw Object.assign(
+          new Error(
+            'The provided starting key is invalid: One or more parameter values were invalid: ' +
+              'Aggregated size of all range keys has exceeded the size limit of 1024 bytes',
+          ),
+          { name: 'ValidationException' },
+        );
+      }
+      return { Items: [] };
+    });
+    // Matches the `ts#YYYY-MM-DDT` prefix but is far longer than any real
+    // `ts#<iso>#<uuid>` key.
+    const oversizedSk = `ts#2026-01-01T${'A'.repeat(2000)}`;
+    const forged = Buffer.from(JSON.stringify({ sk: oversizedSk }), 'utf8').toString('base64url');
+    const r = (await handler(
+      activityEvent({ principal: 'principal#arn:aws:iam::1:role/X', cursor: forged }),
+    )) as { statusCode: number };
+    // Oversized sk → no ExclusiveStartKey (fail-safe: start from newest page).
+    expect(r.statusCode).toBe(200);
+    const cmd = ddbSendMock.mock.calls[0][0] as { input: { ExclusiveStartKey?: Record<string, unknown> } };
+    expect(cmd.input.ExclusiveStartKey).toBeUndefined();
+  });
+});
+
+describe('per-account admin: identities list vs per-principal timeline', () => {
+  const account = '222222222222';
+  const scopedGroups = [`BBG-Admin-${account}`];
+  const listEvent = {
+    requestContext: { authorizer: { jwt: { claims: { 'cognito:groups': scopedGroups } } } },
+    queryStringParameters: { periodHours: '24' },
+  } as unknown as APIGatewayProxyEventV2WithJWTAuthorizer;
+
+  afterEach(() => {
+    ddbSendMock.mockReset();
+  });
+
+  it('lists only identities whose timeline the per-account admin can open', async () => {
+    const lastSeen = new Date(Date.now() - 60 * 1000).toISOString();
+    const arnKeyed = `principal#arn:aws:iam::${account}:role/Dev`;
+    ddbSendMock.mockResolvedValueOnce({
+      Items: [
+        {
+          principal: arnKeyed,
+          principalType: 'AssumedRole',
+          principalArn: `arn:aws:iam::${account}:role/Dev`,
+          firstSeen: lastSeen,
+          lastSeen,
+        },
+        // Identity-lens key (no ARN) whose session ARN names the admin's account.
+        {
+          principal: 'principal#sso-user#alice@example.com',
+          principalType: 'AssumedRole',
+          principalArn: `arn:aws:sts::${account}:assumed-role/AWSReservedSSO_Dev_abc123/alice@example.com`,
+          ssoUser: 'alice@example.com',
+          firstSeen: lastSeen,
+          lastSeen,
+        },
+      ],
+    });
+    const list = (await handler(listEvent)) as { statusCode: number; body: string };
+    expect(list.statusCode).toBe(200);
+    const listed = (JSON.parse(list.body) as { items: Array<{ principal: string }> }).items;
+    expect(listed.map((i) => i.principal)).toContain(arnKeyed);
+
+    for (const { principal } of listed) {
+      ddbSendMock.mockResolvedValueOnce({ Items: [] });
+      const timeline = (await handler(activityEvent({ principal }, scopedGroups))) as {
+        statusCode: number;
+        body: string;
+      };
+      expect({ principal, statusCode: timeline.statusCode }).toEqual({ principal, statusCode: 200 });
+    }
   });
 });
 
@@ -324,6 +448,42 @@ describe('GET /me/activity (self-service)', () => {
     expect(item.detail.newSecretField).toBeUndefined();
   });
 
+  it('drops objects nested under allowlisted detail keys (no policyArn/attachedTo/email at any depth)', async () => {
+    ddbSendMock.mockResolvedValue({
+      Items: [
+        {
+          sk: 'ts#2026-07-30T00:00:00.000Z#a',
+          ts: '2026-07-30T00:00:00.000Z',
+          type: 'enforcement.applied',
+          summary: 'Deny attached',
+          actor: { email: 'admin@example.com', sub: 'x' },
+          detail: {
+            target: { policyArn: 'arn:secret', attachedTo: 'role/x' },
+            groups: [{ name: 'g', addedBy: 'admin@example.com' }],
+            spendUsd: 5,
+          },
+        },
+        {
+          sk: 'ts#2026-07-29T00:00:00.000Z#b',
+          ts: '2026-07-29T00:00:00.000Z',
+          type: 'user.groups',
+          summary: 'Groups changed',
+          detail: { target: 'model#m', groups: ['g1', 'g2'] },
+        },
+      ],
+    });
+    const r = (await handler(
+      meEvent({ 'cognito:groups': ['Users'], 'bbg:principal': 'arn:aws:iam::1:role/X' }),
+    )) as { statusCode: number; body: string };
+    expect(r.statusCode).toBe(200);
+    expect(r.body).not.toContain('arn:secret');
+    expect(r.body).not.toContain('role/x');
+    expect(r.body).not.toContain('admin@example.com');
+    const [nested, flat] = JSON.parse(r.body).items;
+    expect(nested.detail).toEqual({ spendUsd: 5 });
+    expect(flat.detail).toEqual({ target: 'model#m', groups: ['g1', 'g2'] });
+  });
+
   it('merges multiple keys newest-first and truncates to limit', async () => {
     // principal# key returns an older row; user# key returns a newer row.
     ddbSendMock
@@ -334,6 +494,58 @@ describe('GET /me/activity (self-service)', () => {
     )) as { body: string };
     const items = JSON.parse(r.body).items as Array<{ summary: string }>;
     expect(items.map((i) => i.summary)).toEqual(['new', 'old']);
+  });
+
+  it('keeps reading a key whose page stops short at the 1 MB cap, so the merge returns the true newest rows', async () => {
+    const principalKey = 'principal#arn:aws:iam::1:role/X';
+    const userKey = 'user#u';
+    const row = (principal: string, day: string, summary: string) => ({
+      principal,
+      sk: `ts#2026-07-${day}T00:00:00.000Z#${summary}`,
+      ts: `2026-07-${day}T00:00:00.000Z`,
+      type: 'budget.updated',
+      summary,
+    });
+    const rows = [
+      row(principalKey, '25', 'p5'),
+      row(principalKey, '24', 'p4'),
+      row(principalKey, '23', 'p3'),
+      row(userKey, '22', 'u2'),
+      row(userKey, '21', 'u1'),
+      row(userKey, '20', 'u0'),
+    ];
+    // Descending Query honouring Limit + ExclusiveStartKey. The principal#
+    // partition holds large rows, so each of its pages fills 1 MB after two
+    // items and comes back short of Limit with a LastEvaluatedKey.
+    const pageCap: Record<string, number> = { [principalKey]: 2 };
+    ddbSendMock.mockImplementation(
+      (cmd: {
+        input: {
+          ExpressionAttributeValues: Record<string, string>;
+          Limit?: number;
+          ExclusiveStartKey?: { sk: string };
+        };
+      }) => {
+        const { ExpressionAttributeValues, Limit, ExclusiveStartKey } = cmd.input;
+        const principal = ExpressionAttributeValues[':p'];
+        const partition = rows
+          .filter((r) => r.principal === principal && (!ExclusiveStartKey || r.sk < ExclusiveStartKey.sk))
+          .sort((a, b) => b.sk.localeCompare(a.sk));
+        const items = partition.slice(0, Math.min(Limit ?? Infinity, pageCap[principal] ?? Infinity));
+        const last = items[items.length - 1];
+        return Promise.resolve({
+          Items: items,
+          ...(last && partition.length > items.length ? { LastEvaluatedKey: { principal, sk: last.sk } } : {}),
+        });
+      },
+    );
+    const r = (await handler(
+      meEvent({ 'bbg:principal': 'arn:aws:iam::1:role/X', 'cognito:username': 'u' }, { limit: '3' }),
+    )) as { statusCode: number; body: string };
+    expect(r.statusCode).toBe(200);
+    const items = JSON.parse(r.body).items as Array<{ summary: string }>;
+    // p3 (23rd) is newer than every user# row, so it belongs in the top 3.
+    expect(items.map((i) => i.summary)).toEqual(['p5', 'p4', 'p3']);
   });
 });
 
@@ -390,6 +602,27 @@ describe('GET /admin/activity (central feed)', () => {
     expect(JSON.parse(r.body).days).toBe(365);
     const cmd = ddbSendMock.mock.calls[0][0] as { input: { Limit: number } };
     expect(cmd.input.Limit).toBe(200);
+  });
+
+  it('clamps limit=0 up to 1 instead of falling back to the default page size', async () => {
+    ddbSendMock.mockResolvedValue({ Items: [] });
+    await handler(centralEvent(['BBG-Admin-Wildcard'], { limit: '0', days: '1' }));
+    const cmd = ddbSendMock.mock.calls[0][0] as { input: { Limit: number } };
+    expect(cmd.input.Limit).toBe(1);
+  });
+
+  it('clamps days=0 up to 1 instead of falling back to the default window', async () => {
+    ddbSendMock.mockResolvedValue({ Items: [] });
+    const r = (await handler(centralEvent(['BBG-Admin-Wildcard'], { days: '0' }))) as { body: string };
+    expect(JSON.parse(r.body).days).toBe(1);
+  });
+
+  it('uses the defaults (limit 50, days 7) for a non-numeric value', async () => {
+    ddbSendMock.mockResolvedValue({ Items: [] });
+    const r = (await handler(centralEvent(['BBG-Admin-Wildcard'], { days: 'abc', limit: 'abc' }))) as { body: string };
+    expect(JSON.parse(r.body).days).toBe(7);
+    const cmd = ddbSendMock.mock.calls[0][0] as { input: { Limit: number } };
+    expect(cmd.input.Limit).toBe(50);
   });
 
   it('mid-bucket cursor round-trips a FULL GSI key (bucket+sk+principal) — guards the page-2 500', async () => {

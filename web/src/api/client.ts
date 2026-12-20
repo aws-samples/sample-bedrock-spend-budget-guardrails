@@ -391,8 +391,10 @@ export const api = {
   // declarative manifest apply (with dry-run flag).
   applyManifest: (config: BbgConfig, manifest: unknown, dryRun: boolean) =>
     request<unknown>(config, 'POST', '/admin/budgets:apply', { manifest, dryRun }),
-  listIdentities: (config: BbgConfig, periodHours = 1) =>
-    request<{
+  // The API stops a page before Lambda's response limit and returns a `cursor`
+  // for the rest; follow it so the page still lists every identity.
+  listIdentities: async (config: BbgConfig, periodHours = 1) => {
+    type Page = {
       items: Array<{
         principal: string;
         principalType?: string;
@@ -403,7 +405,23 @@ export const api = {
         eventTime?: string;
       }>;
       periodHours: number;
-    }>(config, 'GET', `/admin/identities?periodHours=${periodHours}`),
+      cursor?: string;
+    };
+    const first = await request<Page>(config, 'GET', `/admin/identities?periodHours=${periodHours}`);
+    const items = [...first.items];
+    let cursor = first.cursor;
+    // shortcut: at most 20 pages (~100 MB of rows); raise it if an install outgrows it.
+    for (let n = 0; cursor && n < 20; n++) {
+      const next = await request<Page>(
+        config,
+        'GET',
+        `/admin/identities?periodHours=${periodHours}&cursor=${encodeURIComponent(cursor)}`,
+      );
+      items.push(...next.items);
+      cursor = next.cursor;
+    }
+    return { items, periodHours: first.periodHours };
+  },
   // per-principal activity timeline (newest first). Optional cursor
   // resumes from a prior page (carries only the DynamoDB sort key).
   listPrincipalActivity: (config: BbgConfig, principal: string, limit = 50, cursor?: string) =>

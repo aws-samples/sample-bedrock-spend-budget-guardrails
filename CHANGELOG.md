@@ -8,6 +8,31 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-20
+
+A minor release, by the definitions at the top of this file: security and correctness fixes for the identities and activity API. `GET /admin/identities` gains a `cursor` and `GET /admin/activity` a new 400 response. No `bbg:*` key, key schema, route or metric changes, and no install needs operator action to upgrade. Per-account admins see fewer rows in the Identities list (see Changed).
+
+### Security
+
+- Identities and activity API: a per-account admin could see a principal outside their scope when the principal's key held text that looked like an ARN in their account (for example a session-tag value). An account is now read only from a bare IAM/STS ARN or a `principal#<arn>` key; any other key belongs to no account, so only wildcard admins see it. This applies everywhere the API checks an admin's scope.
+- `GET /me/activity`: an allowlisted detail field that held an object could carry fields the self-service view hides; such values are now dropped. Rows in the old `user#<email>` key are returned only when they name the caller, since that key used the address an admin typed and could hold another user's row.
+
+### Changed
+
+- `GET /admin/identities` stops a page before Lambda's 6 MB response limit and returns a `cursor` for the rest (pass it back as `?cursor=`); the Identities page follows it. Before, a large install got an error instead of a list.
+- `GET /admin/identities` shows a per-account admin only rows whose key is in their scope, the same check the per-principal timeline applies, so every listed row can be opened. Rows that only a wildcard admin can open (`sso-user#`, `sourceIdentity#` keys) no longer show for per-account admins. Callers with no admin scope get 403.
+- `GET /admin/activity` returns 400 for a `type` longer than 64 characters (before, it dropped the filter and returned every type), and `limit=0` or `days=0` now mean 1, not the defaults. A resumed page reports the `days` of the page that issued its cursor.
+- `GET /me/activity` fails (5xx) when one of the caller's reads fails, instead of returning a partial timeline as complete.
+
+### Fixed
+
+- `GET /me/activity` no longer drops newer rows when a read stops at DynamoDB's 1 MB page limit, returns DynamoDB set fields as lists instead of `{}`, and returns numbers above 2^53 as strings instead of failing.
+- `GET /admin/identities` no longer hides an in-scope row whose stored `principalArn` is empty.
+- `bbg:scope` entries that are not 12-digit account IDs are ignored, as they already were for `BBG-Admin-<account>` groups.
+- `GET /admin/principal-activity` treats an oversized cursor as no cursor instead of failing.
+- Concurrent first calls for one member account share one AssumeRole.
+- The web app reads a principal's account with the same rule as the API (a bare IAM/STS ARN or a `principal#<arn>` key only), so the Identities and Budgets pages never show an account the API would not grant.
+
 ## [2.2.1] - 2026-12-19
 
 A patch release, by the definitions at the top of this file: a docs fix. No code, configuration or behaviour changes.
@@ -372,7 +397,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.2.1...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.3.0
 [2.2.1]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.2.1
 [2.2.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.2.0
 [2.1.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.1.0

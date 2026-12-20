@@ -25,6 +25,8 @@ interface CachedClient {
 }
 
 const crossAccountClients = new Map<string, CachedClient>();
+// In-flight AssumeRole per cache key, so concurrent misses share one call.
+const pendingClients = new Map<string, Promise<IAMClient>>();
 const CACHE_REFRESH_BUFFER_MS = 5 * 60 * 1000;
 
 /**
@@ -48,6 +50,20 @@ export const iamForAccount = async (
     return cached.client;
   }
 
+  const pending = pendingClients.get(cacheKey);
+  if (pending) return pending;
+  const assumed = assumeRoleClient(accountId, roleName, cacheKey).finally(() => {
+    pendingClients.delete(cacheKey);
+  });
+  pendingClients.set(cacheKey, assumed);
+  return assumed;
+};
+
+const assumeRoleClient = async (
+  accountId: string,
+  roleName: string,
+  cacheKey: string,
+): Promise<IAMClient> => {
   const roleArn = `arn:aws:iam::${accountId}:role/${roleName}`;
   const r = await sts.send(
     new AssumeRoleCommand({
@@ -99,7 +115,10 @@ export const iamForAccount = async (
  *     instead of inherited silently by every caller.
  */
 export const accountFromPrincipal = (principal: string): string | undefined => {
-  const match = /arn:aws:(?:iam|sts)::(\d+):/.exec(principal);
+  // Anchored: only a bare ARN or a `principal#<arn>` key carries an account.
+  // An ARN-looking substring inside a non-ARN key (e.g. a session-tag value)
+  // must not attribute it to that account.
+  const match = /^(?:principal#)?arn:aws:(?:iam|sts)::(\d+):/.exec(principal);
   return match ? match[1] : undefined;
 };
 

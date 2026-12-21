@@ -42,6 +42,8 @@ export const Identities = ({ config }: { config: BbgConfig }) => {
   const [rows, setRows] = useState<IdentityRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>();
+  // The list stopped at the client's page budget with identities left (F-28).
+  const [truncated, setTruncated] = useState(false);
   const [period, setPeriod] = useState<SelectProps.Option>(periodOptions[0]);
   // principal whose activity timeline is open in the modal.
   const [activityPrincipal, setActivityPrincipal] = useState<string | undefined>();
@@ -88,13 +90,21 @@ export const Identities = ({ config }: { config: BbgConfig }) => {
 
   useEffect(() => {
     let cancelled = false;
+    // Stops the abandoned load's paging when the window changes or the page unmounts (F-26).
+    const abort = new AbortController();
     setLoading(true);
     setError(undefined);
+    // The previous window's rows and count never sit under the new window's label (F-24, F-25).
+    setRows([]);
+    setTruncated(false);
     const hours = Number(period.value ?? '1');
     void (async () => {
       try {
-        const data = await api.listIdentities(config, hours);
-        if (!cancelled) setRows(data.items as IdentityRow[]);
+        const data = await api.listIdentities(config, hours, abort.signal);
+        if (!cancelled) {
+          setRows(data.items as IdentityRow[]);
+          setTruncated(Boolean(data.truncated));
+        }
       } catch (err) {
         if (!cancelled) setError((err as Error).message);
       } finally {
@@ -103,6 +113,7 @@ export const Identities = ({ config }: { config: BbgConfig }) => {
     })();
     return () => {
       cancelled = true;
+      abort.abort();
     };
   }, [config, period]);
 
@@ -112,7 +123,7 @@ export const Identities = ({ config }: { config: BbgConfig }) => {
         <Header
           variant="h1"
           description={`Distinct Bedrock callers seen by the meter (canonicalized from CloudTrail userIdentity) within the selected window. Quiet principals roll off after 30 days of inactivity.`}
-          counter={`(${rows.length})`}
+          counter={`(${rows.length}${truncated ? '+' : ''})`}
           actions={
             <Select
               selectedOption={period}
@@ -129,6 +140,11 @@ export const Identities = ({ config }: { config: BbgConfig }) => {
     >
       {error && (
         <StatusIndicator type="error">Error: {error}</StatusIndicator>
+      )}
+      {truncated && (
+        <StatusIndicator type="warning">
+          Not every identity in this window was loaded. Pick a shorter window to see them all.
+        </StatusIndicator>
       )}
       <Table
         {...collection.collectionProps}

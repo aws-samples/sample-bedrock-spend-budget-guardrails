@@ -73,6 +73,16 @@ describe('callerScope', () => {
     const s = callerScope(eventWithClaims({ 'cognito:groups': '[BBG-Admin-Wildcard Users]' }));
     expect(s.isWildcard).toBe(true);
   });
+
+  it('grants wildcard from a single unbracketed group string, but never from the comma form', () => {
+    expect(callerScope(eventWithClaims({ 'cognito:groups': 'BBG-Admin-Wildcard' })).isWildcard).toBe(true);
+    // In the comma form 'Team,BBG-Admin-Wildcard' may be one group (C2 scan 5 F-03).
+    const s = callerScope(eventWithClaims({ 'cognito:groups': 'BBG-Admin-Wildcard,Users' }));
+    expect(s.isWildcard).toBe(false);
+    expect(callerScope(eventWithClaims({ 'cognito:groups': 'BBG-Admin-111122223333,Users' })).accounts).toEqual([
+      '111122223333',
+    ]);
+  });
 });
 
 describe('scopeAllows', () => {

@@ -92,21 +92,51 @@ describe('GET /admin/identities response size', () => {
     expect(new Set(seen).size).toBe(totalRows);
   });
 
-  it('returns rows newest-first across pages', async () => {
+  it('returns each page newest-first, and every row once across the walk', async () => {
+    // The walk follows the table's Scan order (C2 scan 5 F-06/F-09/F-10), so
+    // order holds within a page; the SPA sorts the merged list itself.
     const now = Date.now();
     const rows = Array.from({ length: 20_000 }, (_, i) => principalRow(i, now));
     ddbSendMock.mockResolvedValue({ Items: rows });
 
     const first = JSON.parse(
       ((await handler(adminEvent({ periodHours: '720' }))) as { body: string }).body,
-    ) as { items: Array<{ lastSeen: string }>; cursor?: string };
+    ) as { items: Array<{ principal: string; lastSeen: string }>; cursor?: string };
     expect(first.cursor).toBeDefined();
     const second = JSON.parse(
       ((await handler(adminEvent({ periodHours: '720', cursor: first.cursor! }))) as { body: string }).body,
-    ) as { items: Array<{ lastSeen: string }> };
+    ) as { items: Array<{ principal: string; lastSeen: string }>; cursor?: string };
+    expect(second.cursor).toBeUndefined();
 
-    const all = [...first.items, ...second.items].map((it) => it.lastSeen);
-    expect(all).toEqual([...all].sort().reverse());
+    for (const page of [first.items, second.items]) {
+      const seen = page.map((it) => it.lastSeen);
+      expect(seen).toEqual([...seen].sort().reverse());
+    }
+    const all = [...first.items, ...second.items].map((it) => it.principal);
+    expect(new Set(all).size).toBe(rows.length);
+    expect(all).toHaveLength(rows.length);
+  });
+
+  it('ignores a forged cursor: a floor older than the 30-day window, a non-canonical time, or an oversized key', async () => {
+    const now = Date.now();
+    const enc = (c: unknown) => Buffer.from(JSON.stringify(c), 'utf8').toString('base64url');
+    const forged = [
+      enc({ t: new Date(now - 800 * 3600 * 1000).toISOString(), h: 720 }),
+      enc({ t: '2026', h: 1 }),
+      enc({ t: new Date(now - 3600 * 1000).toISOString(), h: 1, s: 'x'.repeat(2049) }),
+      enc({ t: new Date(now - 3600 * 1000).toISOString(), h: 1000 }),
+    ];
+    for (const cursor of forged) {
+      ddbSendMock.mockReset();
+      ddbSendMock.mockResolvedValue({ Items: [] });
+      const r = (await handler(adminEvent({ periodHours: '1', cursor }))) as { statusCode: number };
+      expect(r.statusCode).toBe(200);
+      const input = (ddbSendMock.mock.calls[0][0] as { input: Record<string, unknown> }).input;
+      // A fresh first page: no start key, and a floor one hour back.
+      expect(input.ExclusiveStartKey).toBeUndefined();
+      const t = Date.parse((input.ExpressionAttributeValues as Record<string, string>)[':t']);
+      expect(Math.abs(t - (now - 3600 * 1000))).toBeLessThan(60_000);
+    }
   });
 
   it('ignores a malformed cursor and starts from the newest row', async () => {

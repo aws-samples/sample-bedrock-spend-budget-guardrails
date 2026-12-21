@@ -540,7 +540,7 @@ export const App = ({ config }: AppProps) => {
   }
 
   return (
-    <AuthGate>
+    <AuthGate webAuthnEnabled={config.webAuthnEnabled}>
       {({ email, displayName, signOut }) => (
         <BrowserRouter>
           <Shell config={config} email={email} displayName={displayName} signOut={signOut} />

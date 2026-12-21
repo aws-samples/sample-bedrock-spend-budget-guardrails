@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { NonCancelableCustomEvent } from '@cloudscape-design/components';
 import Box from '@cloudscape-design/components/box';
 import Button from '@cloudscape-design/components/button';
@@ -130,20 +130,31 @@ export const Reports = ({ config }: { config: BbgConfig }) => {
   const [rows, setRows] = useState<Array<Record<string, string | undefined>>>([]);
   const [error, setError] = useState<string | undefined>();
   const [running, setRunning] = useState(false);
+  // Bumped by every run and every preset change: a start that returns for an
+  // older run (the preset was switched meanwhile) changes nothing (C2 scan 5b
+  // F-29, F-30).
+  const runId = useRef(0);
 
   const runQuery = async () => {
+    const id = ++runId.current;
     setRunning(true);
+    setExecutionId(undefined);
     setError(undefined);
     setRows([]);
     setColumns([]);
     setState(undefined);
+    setSql(undefined);
     try {
       // Only timeframed presets honour the selector; hourlyToday ignores it.
       const params = preset.timeframed ? { timeframe: timeframe.value } : undefined;
       const r = await api.startReport(config, preset.value, params);
+      if (id !== runId.current) return;
       setExecutionId(r.executionId);
       setSql(r.sql.trim());
     } catch (err) {
+      if (id !== runId.current) return;
+      // The error renders with the query state, so give it one (F-04).
+      setState('FAILED');
       setError((err as Error).message);
       setRunning(false);
     }
@@ -172,6 +183,8 @@ export const Reports = ({ config }: { config: BbgConfig }) => {
         setRunning(false);
       } catch (err) {
         if (!cancelled) {
+          // A failed first status check still needs a state for the error to show (F-04).
+          setState((prev) => prev ?? 'FAILED');
           setError((err as Error).message);
           setRunning(false);
         }
@@ -260,9 +273,14 @@ export const Reports = ({ config }: { config: BbgConfig }) => {
                 onChange={(e: NonCancelableCustomEvent<SelectProps.ChangeDetail>) => {
                   const found = PRESETS.find((p) => p.value === e.detail.selectedOption.value);
                   if (found) setPreset(found);
+                  // Abandon the current run, whether it is starting or polling,
+                  // and release Run query (F-05). Its SQL goes too (F-30).
+                  runId.current += 1;
+                  setRunning(false);
                   setRows([]);
                   setColumns([]);
                   setExecutionId(undefined);
+                  setSql(undefined);
                   setError(undefined);
                   setState(undefined);
                 }}

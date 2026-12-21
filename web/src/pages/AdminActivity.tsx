@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { NonCancelableCustomEvent } from '@cloudscape-design/components';
 import Box from '@cloudscape-design/components/box';
 import Button from '@cloudscape-design/components/button';
@@ -31,30 +31,42 @@ export const AdminActivity = ({ config }: { config: BbgConfig }) => {
   const [items, setItems] = useState<ActivityItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>();
-  const [cursor, setCursor] = useState<string | undefined>();
-  const [nextCursor, setNextCursor] = useState<string | undefined>();
+  // The next page's cursor, with the window that issued it: a cursor only
+  // resumes the query it came from, so it is offered for that window only.
+  const [next, setNext] = useState<{ days: string; cursor: string } | undefined>();
   const [activityPrincipal, setActivityPrincipal] = useState<string | undefined>();
+  // Only the newest request writes rows, cursor, error and `loading`; an older
+  // one that settles later (a window change, Refresh, Load more) changes nothing.
+  const latest = useRef(0);
 
+  /** No cursor: load the window's first page, replacing the list. A cursor:
+   *  append the next page. A failed page leaves `next` set, so Load more retries. */
   const load = useCallback(
     async (d: string, cur?: string) => {
+      const id = ++latest.current;
       setLoading(true);
+      if (!cur) {
+        setItems([]);
+        setNext(undefined);
+      }
       try {
         const data = await api.listActivity(config, { days: parseInt(d, 10), cursor: cur });
-        setItems(data.items);
-        setNextCursor(data.cursor);
+        if (id !== latest.current) return;
+        setItems((prev) => (cur ? [...prev, ...data.items] : data.items));
+        setNext(data.cursor ? { days: d, cursor: data.cursor } : undefined);
         setError(undefined);
       } catch (err) {
-        setError((err as Error).message);
+        if (id === latest.current) setError((err as Error).message);
       } finally {
-        setLoading(false);
+        if (id === latest.current) setLoading(false);
       }
     },
     [config],
   );
 
   useEffect(() => {
-    void load(days, cursor);
-  }, [load, days, cursor]);
+    void load(days);
+  }, [load, days]);
 
   return (
     <ContentLayout
@@ -69,12 +81,12 @@ export const AdminActivity = ({ config }: { config: BbgConfig }) => {
                 selectedOption={DAYS_OPTIONS.find((o) => o.value === days) ?? DAYS_OPTIONS[0]}
                 options={DAYS_OPTIONS}
                 onChange={(e: NonCancelableCustomEvent<SelectProps.ChangeDetail>) => {
-                  setCursor(undefined);
+                  setNext(undefined);
                   setDays(e.detail.selectedOption.value!);
                 }}
                 ariaLabel="Lookback window"
               />
-              <Button iconName="refresh" loading={loading} onClick={() => void load(days, cursor)} />
+              <Button iconName="refresh" loading={loading} onClick={() => void load(days)} />
             </SpaceBetween>
           }
         >
@@ -90,18 +102,24 @@ export const AdminActivity = ({ config }: { config: BbgConfig }) => {
           loading={loading}
           onPrincipalClick={setActivityPrincipal}
           empty={
-            <Box textAlign="center" color="inherit">
-              <b>No activity in this window.</b>
-              <Box variant="p" color="inherit">
-                The central feed covers activity recorded since this feature shipped and fills
-                forward. Full per-principal history is available from Identities → Activity.
+            error ? (
+              <Box textAlign="center" color="inherit">
+                <b>This window could not be loaded.</b>
               </Box>
-            </Box>
+            ) : (
+              <Box textAlign="center" color="inherit">
+                <b>No activity in this window.</b>
+                <Box variant="p" color="inherit">
+                  The central feed covers activity recorded since this feature shipped and fills
+                  forward. Full per-principal history is available from Identities → Activity.
+                </Box>
+              </Box>
+            )
           }
         />
-        {nextCursor && (
+        {next && next.days === days && (
           <Box textAlign="center">
-            <Button onClick={() => setCursor(nextCursor)} loading={loading}>
+            <Button onClick={() => void load(days, next.cursor)} loading={loading}>
               Load more
             </Button>
           </Box>

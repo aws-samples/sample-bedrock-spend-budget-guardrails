@@ -244,6 +244,7 @@ const request = async <T>(
   method: string,
   path: string,
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> => {
   if (!config.apiBaseUrl) throw new Error('API base URL is not configured');
   const headers: Record<string, string> = {
@@ -254,6 +255,7 @@ const request = async <T>(
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    ...(signal ? { signal } : {}),
   });
 
   if (resp.status === 401) {
@@ -393,7 +395,10 @@ export const api = {
     request<unknown>(config, 'POST', '/admin/budgets:apply', { manifest, dryRun }),
   // The API stops a page before Lambda's response limit and returns a `cursor`
   // for the rest; follow it so the page still lists every identity.
-  listIdentities: async (config: BbgConfig, periodHours = 1) => {
+  // `truncated` is true when the page budget ran out with rows left (C2 scan
+  // 5b F-28). An aborted `signal` stops the paging and the request in flight
+  // (C2 scan 5b F-26).
+  listIdentities: async (config: BbgConfig, periodHours = 1, signal?: AbortSignal) => {
     type Page = {
       items: Array<{
         principal: string;
@@ -407,20 +412,26 @@ export const api = {
       periodHours: number;
       cursor?: string;
     };
-    const first = await request<Page>(config, 'GET', `/admin/identities?periodHours=${periodHours}`);
-    const items = [...first.items];
+    const first = await request<Page>(config, 'GET', `/admin/identities?periodHours=${periodHours}`, undefined, signal);
+    // Keyed by principal, a second layer behind the API's own no-repeat walk:
+    // a cursor from before a deploy restarts the walk, and its repeats are
+    // listed once. The page sorts the merged rows itself.
+    const items = new Map(first.items.map((it) => [it.principal, it]));
     let cursor = first.cursor;
     // shortcut: at most 20 pages (~100 MB of rows); raise it if an install outgrows it.
     for (let n = 0; cursor && n < 20; n++) {
+      signal?.throwIfAborted();
       const next = await request<Page>(
         config,
         'GET',
         `/admin/identities?periodHours=${periodHours}&cursor=${encodeURIComponent(cursor)}`,
+        undefined,
+        signal,
       );
-      items.push(...next.items);
+      for (const it of next.items) items.set(it.principal, it);
       cursor = next.cursor;
     }
-    return { items, periodHours: first.periodHours };
+    return { items: [...items.values()], periodHours: first.periodHours, truncated: Boolean(cursor) };
   },
   // per-principal activity timeline (newest first). Optional cursor
   // resumes from a prior page (carries only the DynamoDB sort key).

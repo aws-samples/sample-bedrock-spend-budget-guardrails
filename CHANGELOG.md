@@ -8,6 +8,34 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-21
+
+A minor release, by the definitions at the top of this file: security and correctness fixes for the identities and activity API, cross-account IAM and the web app. `GET /admin/principal-activity` gains a 400 response, `limit=0` now means 1 on two more routes, and `GET /admin/identities` sorts rows newest-first within each page rather than across the whole walk. No `bbg:*` key, key schema, route or metric changes, and no install needs operator action to upgrade.
+
+### Security
+
+- Admin scope: a `bbg:scope` claim that reaches the API as a real array is now honoured. Before, it was ignored and the admin got the wider access their `BBG-Admin-*` groups give (up to every account).
+- Admin scope for tokens without `bbg:scope`: in the comma-separated form of `cognito:groups`, a group named like `Team,BBG-Admin-Wildcard` no longer counts as `BBG-Admin-Wildcard`. In the bracketed form (`[a b]`) group names are split on spaces only, since a Cognito group name may contain commas.
+
+### Changed
+
+- `GET /admin/identities` walks PrincipalsSeen in the table's own order and reads at most 30 Scan pages per request, so a large table returns a page and a `cursor` instead of timing out. A walk keeps the first page's `periodHours` window, and no longer skips or repeats an identity whose activity changes while the client pages. Each page is sorted newest-first; across pages, sort the merged list (the Identities page does). A cursor from an earlier version starts the walk again, and the Identities page drops repeated rows.
+- `GET /admin/principal-activity` and `GET /me/activity` treat `limit=0` as 1, as `GET /admin/activity` does.
+- `GET /admin/principal-activity` returns 400 for a `principal` longer than DynamoDB's 2048-byte key limit, and checks `principal` and the caller's scope before anything else.
+
+### Fixed
+
+- `GET /admin/identities` no longer fails when a stored row holds a number above 2^53.
+- `GET /admin/activity` treats an oversized cursor as no cursor instead of failing, and accepts every cursor it issues, so a walk no longer restarts early.
+- `GET /me/activity` lists an event stored under two of the caller's keys once; counts only the caller's own rows from the old `user#<email>` key toward `limit`; stops reading the caller's other keys once one read has failed; and reports `mappedPrincipal` from the caller's token when no activity table is configured.
+- Cross-account IAM: a failed early credential refresh keeps using the cached credentials while they are still valid, and a deny policy attached to more than one page of entities is listed in full before release.
+- Web, Activity: Load more adds the next page below the rows shown instead of replacing them, and retries after a failed page. A late response for another lookback window no longer replaces the rows, cursor or error of the selected one.
+- Web, per-principal activity: the timeline shows every event, not just the newest 50 (up to 1,000, with a note when older events are left out).
+- Web, Identities: changing the lookback window clears the previous window's rows and count, also when the new window fails to load. An abandoned load stops paging. A list cut off at the page budget shows "(N+)" and a warning.
+- Web, Budgets: a deleted budget no longer comes back from an older refresh. An Edit dialog open on a budget that gets deleted closes. The dialog cannot be closed mid-save. An unchanged Save no longer fails on a stored rate limit of 0, on thresholds a new entry could not have, or on rate limits hidden by Unlimited.
+- Web, Reports: a failed start or first status check shows its error. Changing the preset releases Run query and drops the old preset's SQL and rows, also when the old query was still starting.
+- Web, sign-in: a live session resumes after a reload even when the ID token has no `email` claim, and a sign-in refused because a session still exists enters the app with it. The passkey button follows `webAuthnEnabled`. Only the reset-complete notice shows as success. The new-password screen has a way back and returns to sign-in before its Cognito session lapses. A late sign-in or reset answer no longer overrides the screen the user moved to. A dismissed passkey prompt shows the cancel message.
+
 ## [2.3.0] - 2026-12-20
 
 A minor release, by the definitions at the top of this file: security and correctness fixes for the identities and activity API. `GET /admin/identities` gains a `cursor` and `GET /admin/activity` a new 400 response. No `bbg:*` key, key schema, route or metric changes, and no install needs operator action to upgrade. Per-account admins see fewer rows in the Identities list (see Changed).
@@ -397,7 +425,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.4.0
 [2.3.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.3.0
 [2.2.1]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.2.1
 [2.2.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.2.0

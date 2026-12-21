@@ -1,5 +1,14 @@
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda';
 
+/**
+ * DynamoDB set attributes (SS/NS) unmarshal to JS Sets, which JSON.stringify
+ * would emit as `{}`; serialize them as arrays instead. An N outside the
+ * safe-integer range unmarshals as a bigint, which JSON.stringify rejects;
+ * emit its exact decimal string.
+ */
+export const jsonReplacer = (_key: string, value: unknown): unknown =>
+  value instanceof Set ? [...value] : typeof value === 'bigint' ? value.toString() : value;
+
 export const json = (statusCode: number, body: unknown): APIGatewayProxyResultV2 => ({
   statusCode,
   headers: {
@@ -7,13 +16,7 @@ export const json = (statusCode: number, body: unknown): APIGatewayProxyResultV2
     'access-control-allow-origin': '*',
     'access-control-allow-headers': 'authorization, content-type',
   },
-  // DynamoDB set attributes (SS/NS) unmarshal to JS Sets, which JSON.stringify
-  // would emit as `{}`; serialize them as arrays instead. An N outside the
-  // safe-integer range unmarshals as a bigint, which JSON.stringify rejects;
-  // emit its exact decimal string.
-  body: JSON.stringify(body, (_key, value: unknown) =>
-    value instanceof Set ? [...value] : typeof value === 'bigint' ? value.toString() : value,
-  ),
+  body: JSON.stringify(body, jsonReplacer),
 });
 
 export const noContent = (): APIGatewayProxyResultV2 => ({
@@ -25,19 +28,25 @@ export const noContent = (): APIGatewayProxyResultV2 => ({
 const claims = (event: APIGatewayProxyEventV2WithJWTAuthorizer) =>
   event.requestContext.authorizer.jwt.claims as Record<string, string | string[]>;
 
+/**
+ * API GW HTTP API JWT authorizer serializes array claims as either a real JS
+ * array, a comma-separated string, or a bracketed-space-separated string
+ * (`[Admins Users]`). Cognito group names may contain commas but never
+ * whitespace, so the array and bracketed forms name each group exactly
+ * (`exact`), and the bracketed form splits on whitespace only. In the comma
+ * form a comma-named group cannot be told apart from two groups.
+ */
+const groupsClaim = (raw: unknown): { groups: string[]; exact: boolean } => {
+  if (Array.isArray(raw)) return { groups: raw.filter((g): g is string => typeof g === 'string'), exact: true };
+  if (typeof raw !== 'string') return { groups: [], exact: true };
+  const bracketed = /^\[(.*)\]$/.exec(raw);
+  const parts = bracketed ? bracketed[1].split(/\s+/) : raw.split(/[\s,]+/);
+  return { groups: parts.map((g) => g.trim()).filter(Boolean), exact: Boolean(bracketed) || !raw.includes(',') };
+};
+
 export const requireAdmin = (event: APIGatewayProxyEventV2WithJWTAuthorizer): boolean => {
-  const c = claims(event);
-  const groups = c['cognito:groups'];
-  // API GW HTTP API JWT authorizer serializes array claims as either a real
-  // JS array, a comma-separated string, or a bracketed-space-separated string
-  // (`[Admins Users]`). Cover all three.
-  if (Array.isArray(groups)) return groups.includes('Admins') || groups.includes('BBG-Admin-Wildcard') || groups.some((g) => g.startsWith('BBG-Admin-'));
-  if (typeof groups === 'string') {
-    const inner = groups.replace(/^\[(.*)\]$/, '$1');
-    const parts = inner.split(/[\s,]+/).map((g) => g.trim()).filter(Boolean);
-    return parts.includes('Admins') || parts.includes('BBG-Admin-Wildcard') || parts.some((g) => g.startsWith('BBG-Admin-'));
-  }
-  return false;
+  const { groups } = groupsClaim(claims(event)['cognito:groups']);
+  return groups.includes('Admins') || groups.includes('BBG-Admin-Wildcard') || groups.some((g) => g.startsWith('BBG-Admin-'));
 };
 
 /**
@@ -59,17 +68,22 @@ export interface CallerScope {
 
 const ACCOUNT_GROUP_PREFIX = 'BBG-Admin-';
 
+const scopeFromList = (list: unknown[]): CallerScope => {
+  const ids = list.filter((v): v is string => typeof v === 'string');
+  if (ids.includes('*')) return { accounts: ['*'], isWildcard: true };
+  return { accounts: ids.filter((id) => /^\d{12}$/.test(id)), isWildcard: false };
+};
+
 export const callerScope = (event: APIGatewayProxyEventV2WithJWTAuthorizer): CallerScope => {
   const c = claims(event);
   const raw = c['bbg:scope'];
+  // The trigger emits a JSON string, but a claim that reaches us as a real
+  // array is the same scope and must not fall back to the wider groups.
+  if (Array.isArray(raw)) return scopeFromList(raw);
   if (typeof raw === 'string' && raw.length > 0) {
     try {
       const parsed = JSON.parse(raw) as unknown;
-      if (Array.isArray(parsed)) {
-        const ids = (parsed as unknown[]).filter((v): v is string => typeof v === 'string');
-        if (ids.includes('*')) return { accounts: ['*'], isWildcard: true };
-        return { accounts: ids.filter((id) => /^\d{12}$/.test(id)), isWildcard: false };
-      }
+      if (Array.isArray(parsed)) return scopeFromList(parsed);
     } catch {
       /* fall through to legacy compat below */
     }
@@ -77,13 +91,10 @@ export const callerScope = (event: APIGatewayProxyEventV2WithJWTAuthorizer): Cal
   // Compat: a user signed in before the pre-token-gen trigger landed
   // won't have bbg:scope. Read directly from cognito:groups so they
   // keep working until their next token refresh.
-  const groups = c['cognito:groups'];
-  const list = Array.isArray(groups)
-    ? groups
-    : typeof groups === 'string'
-    ? groups.replace(/^\[(.*)\]$/, '$1').split(/[\s,]+/).map((g) => g.trim()).filter(Boolean)
-    : [];
-  if (list.includes(`${ACCOUNT_GROUP_PREFIX}Wildcard`)) {
+  const { groups: list, exact } = groupsClaim(c['cognito:groups']);
+  // Wildcard only from a form that names the group exactly: in the comma form
+  // 'Team,BBG-Admin-Wildcard' could be one group.
+  if (exact && list.includes(`${ACCOUNT_GROUP_PREFIX}Wildcard`)) {
     return { accounts: ['*'], isWildcard: true };
   }
   const accounts = list

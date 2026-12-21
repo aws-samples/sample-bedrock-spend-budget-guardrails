@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import AttributeEditor from '@cloudscape-design/components/attribute-editor';
 import Box from '@cloudscape-design/components/box';
@@ -84,7 +84,12 @@ export const AdminBudgets = ({
     // Only run on first mount / when the URL changes externally.
   }, [searchParams, setSearchParams]);
 
+  // Refreshes overlap (a save, a delete, a toggle and the Refresh button each
+  // start one). Only the newest may write the table, so a list read before a
+  // later change never replaces the list read after it (C2 scan 5b F-09, F-18).
+  const refreshSeq = useRef(0);
   const refresh = async () => {
+    const seq = ++refreshSeq.current;
     setLoading(true);
     try {
       const b = await api.listBudgets(config);
@@ -95,13 +100,14 @@ export const AdminBudgets = ({
         const response = await api.listSpend(config, undefined, window);
         return [window, response.items] as const;
       }));
+      if (seq !== refreshSeq.current) return;
       setBudgets(b.items);
       setSpendByWindow(Object.fromEntries(entries));
       setError(undefined);
     } catch (err) {
-      setError((err as Error).message);
+      if (seq === refreshSeq.current) setError((err as Error).message);
     } finally {
-      setLoading(false);
+      if (seq === refreshSeq.current) setLoading(false);
     }
   };
 
@@ -149,6 +155,9 @@ export const AdminBudgets = ({
     if (!ok) return;
     try {
       await api.deleteBudget(config, row.principal, row.target);
+      // An Edit dialog opened while the delete was pending edits a budget that
+      // no longer exists: close it rather than let Save PUT it back (F-10).
+      setEditing((cur) => (cur?.principal === row.principal && cur.target === row.target ? undefined : cur));
       await refresh();
     } catch (err) {
       setError((err as Error).message);
@@ -489,12 +498,12 @@ const BudgetModal = ({
   // (encoded as null on PUT to clear an existing value, or undefined on
   // POST). Window defaults to 60s. The Select stores the value as a
   // string for Cloudscape compatibility; we convert to number on submit.
-  const [rpmStr, setRpmStr] = useState<string>(
-    existing?.rpm != null ? String(existing.rpm) : '',
-  );
-  const [tpmStr, setTpmStr] = useState<string>(
-    existing?.tpm != null ? String(existing.tpm) : '',
-  );
+  // A stored 0 is "no limit" too (as in the table and the Defaults form), so
+  // it opens as an empty input and an unchanged Save passes (F-19).
+  const rateStr = (v: number | null | undefined): string =>
+    typeof v === 'number' && v > 0 ? String(v) : '';
+  const [rpmStr, setRpmStr] = useState<string>(rateStr(existing?.rpm));
+  const [tpmStr, setTpmStr] = useState<string>(rateStr(existing?.tpm));
   const rateWindowLabels: Record<string, string> = {
     '60': '60 seconds',
     '300': '5 minutes',
@@ -517,8 +526,8 @@ const BudgetModal = ({
       thresholds: JSON.stringify(opened),
       block: opened.some((t) => t.action === 'block'),
       window: (existing?.window ?? 'monthly') as BudgetWindow,
-      rpmStr: existing?.rpm != null ? String(existing.rpm) : '',
-      tpmStr: existing?.tpm != null ? String(existing.tpm) : '',
+      rpmStr: rateStr(existing?.rpm),
+      tpmStr: rateStr(existing?.tpm),
       rateWindow: String(existing?.rateWindowSeconds ?? 60),
     };
   });
@@ -546,11 +555,16 @@ const BudgetModal = ({
   const submit = async () => {
     setSubmitting(true);
     setErr(undefined);
+    // The threshold checks run only when the save sends the thresholds or
+    // unlimited: an edit that changes neither leaves a stored row's
+    // thresholds as they are, even ones a new entry could not have (F-22).
+    const thresholdsOrUnlimitedChanged =
+      !isEdit || JSON.stringify(thresholds) !== initial.thresholds || unlimited !== initial.unlimited;
     // Unlimited budgets opt out of enforcement, so they don't need a
     // block threshold. Skip threshold validation in that mode (warn-only
     // thresholds remain allowed for spend visibility emails but aren't
     // required).
-    if (!unlimited) {
+    if (!unlimited && thresholdsOrUnlimitedChanged) {
       const localErr = validate(thresholds);
       if (localErr) {
         setErr(localErr);
@@ -558,10 +572,6 @@ const BudgetModal = ({
         return;
       }
     }
-    // Checked only when the save sends the thresholds or unlimited: an edit
-    // that changes neither leaves a stored row's thresholds as they are.
-    const thresholdsOrUnlimitedChanged =
-      !isEdit || JSON.stringify(thresholds) !== initial.thresholds || unlimited !== initial.unlimited;
     if (unlimited && thresholdsOrUnlimitedChanged && thresholds.some((t) => t.action === 'block')) {
       setErr('Unlimited budgets cannot have a block threshold.');
       setSubmitting(false);
@@ -587,7 +597,11 @@ const BudgetModal = ({
       const tpmVal = parseRate(tpmStr);
       const hasRate = (typeof rpmVal === 'number' && rpmVal > 0) ||
         (typeof tpmVal === 'number' && tpmVal > 0);
-      if (unlimited && hasRate) {
+      // Checked only when the save sends the rates or unlimited: a stored
+      // unlimited row with hidden rates still saves its other fields (F-20).
+      const ratesOrUnlimitedChanged =
+        !isEdit || rpmStr !== initial.rpmStr || tpmStr !== initial.tpmStr || unlimited !== initial.unlimited;
+      if (unlimited && hasRate && ratesOrUnlimitedChanged) {
         setErr('Unlimited budgets cannot have rpm or tpm rate limits.');
         setSubmitting(false);
         return;
@@ -662,7 +676,11 @@ const BudgetModal = ({
   return (
     <Modal
       visible
-      onDismiss={onClose}
+      // Like the disabled Cancel button, Esc, the X and the overlay cannot
+      // close the dialog while a save is pending (F-21, F-18).
+      onDismiss={() => {
+        if (!submitting) onClose();
+      }}
       header={isEdit ? 'Edit budget' : 'Create budget'}
       footer={
         <SpaceBetween size="xs" direction="horizontal">
@@ -722,7 +740,15 @@ const BudgetModal = ({
           >
             <Checkbox
               checked={unlimited}
-              onChange={(e: NonCancelableCustomEvent<{ checked: boolean }>) => setUnlimited(e.detail.checked)}
+              onChange={(e: NonCancelableCustomEvent<{ checked: boolean }>) => {
+                setUnlimited(e.detail.checked);
+                // Unlimited budgets have no rpm/tpm, and the Rate limits section
+                // is hidden while Unlimited is checked: clear them (F-20).
+                if (e.detail.checked) {
+                  setRpmStr('');
+                  setTpmStr('');
+                }
+              }}
             >
               Unlimited (no enforcement)
             </Checkbox>

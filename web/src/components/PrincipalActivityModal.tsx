@@ -7,6 +7,9 @@ import { api, type ActivityItem } from '../api/client';
 import type { BbgConfig } from '../config';
 import { ActivityTable } from './ActivityTable';
 
+/** Pages the modal follows (50 events each, the client default). */
+const MAX_PAGES = 20;
+
 /**
  * per-principal activity timeline. Opened from the Identities table
  * (and the central /admin/activity feed); shows the durable log of warnings,
@@ -25,15 +28,29 @@ export const PrincipalActivityModal = ({
   const [items, setItems] = useState<ActivityItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>();
+  const [truncated, setTruncated] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       setLoading(true);
       try {
-        const data = await api.listPrincipalActivity(config, principal);
+        // Follow the cursor so the modal shows the whole timeline, not just
+        // the first page (C2 scan 5b F-03).
+        // shortcut: at most MAX_PAGES pages; a longer timeline says so.
+        // Page on demand if a principal outgrows it.
+        const all: ActivityItem[] = [];
+        let cursor: string | undefined;
+        let pages = 0;
+        do {
+          const data = await api.listPrincipalActivity(config, principal, undefined, cursor);
+          all.push(...data.items);
+          cursor = data.cursor;
+          pages += 1;
+        } while (cursor && !cancelled && pages < MAX_PAGES);
         if (!cancelled) {
-          setItems(data.items);
+          setItems(all);
+          setTruncated(Boolean(cursor));
           setError(undefined);
         }
       } catch (err) {
@@ -56,16 +73,23 @@ export const PrincipalActivityModal = ({
       ) : error ? (
         <StatusIndicator type="error">Error: {error}</StatusIndicator>
       ) : (
-        <ActivityTable
-          items={items}
-          variant="principal"
-          tableVariant="borderless"
-          empty={
-            <Box textAlign="center" color="inherit">
-              No activity recorded yet for this principal.
-            </Box>
-          }
-        />
+        <>
+          {truncated && (
+            <StatusIndicator type="warning">
+              Showing the newest {items.length} events; older events are not loaded.
+            </StatusIndicator>
+          )}
+          <ActivityTable
+            items={items}
+            variant="principal"
+            tableVariant="borderless"
+            empty={
+              <Box textAlign="center" color="inherit">
+                No activity recorded yet for this principal.
+              </Box>
+            }
+          />
+        </>
       )}
     </Modal>
   );

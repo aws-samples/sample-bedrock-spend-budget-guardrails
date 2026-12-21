@@ -259,13 +259,28 @@ describe('GET /admin/principal-activity', () => {
     expect(cmd.input.ExclusiveStartKey).toEqual({ principal, sk: 'ts#2026-07-30T00:00:00.000Z#abc' });
   });
 
-  it('ignores a forged cursor (bad sk shape) rather than trusting it', async () => {
+  it('never lets a forged cursor pick the principal: the query param is always the partition key', async () => {
     ddbSendMock.mockResolvedValueOnce({ Items: [] });
+    // Any sort key the server can have issued decodes (C2 scan 5 F-05), so the
+    // sk is used as a position, but the cursor's own principal is ignored.
     const forged = Buffer.from(JSON.stringify({ sk: 'not-a-ts-key', principal: 'principal#arn:aws:iam::999:role/evil' }), 'utf8').toString('base64url');
     await handler(activityEvent({ principal: 'principal#arn:aws:iam::1:role/X', cursor: forged }));
-    const cmd = ddbSendMock.mock.calls[0][0] as { input: { ExclusiveStartKey?: Record<string, unknown> } };
-    // Malformed sk → no ExclusiveStartKey (fail-safe: start from newest page).
-    expect(cmd.input.ExclusiveStartKey).toBeUndefined();
+    const cmd = ddbSendMock.mock.calls[0][0] as {
+      input: { ExclusiveStartKey?: Record<string, unknown>; ExpressionAttributeValues: Record<string, unknown> };
+    };
+    expect(cmd.input.ExpressionAttributeValues[':p']).toBe('principal#arn:aws:iam::1:role/X');
+    expect(cmd.input.ExclusiveStartKey).toEqual({ principal: 'principal#arn:aws:iam::1:role/X', sk: 'not-a-ts-key' });
+  });
+
+  it('ignores a forged cursor whose sk is not a non-empty string', async () => {
+    for (const sk of [42, '', { s: 'x' }]) {
+      ddbSendMock.mockReset();
+      ddbSendMock.mockResolvedValueOnce({ Items: [] });
+      const forged = Buffer.from(JSON.stringify({ sk }), 'utf8').toString('base64url');
+      await handler(activityEvent({ principal: 'principal#arn:aws:iam::1:role/X', cursor: forged }));
+      const cmd = ddbSendMock.mock.calls[0][0] as { input: { ExclusiveStartKey?: Record<string, unknown> } };
+      expect(cmd.input.ExclusiveStartKey).toBeUndefined();
+    }
   });
 
   it('ignores a forged cursor whose sk exceeds the DynamoDB key-size limit rather than erroring', async () => {
@@ -675,5 +690,38 @@ describe('GET /admin/activity (central feed)', () => {
     const cmd = ddbSendMock.mock.calls[0][0] as { input: { ExpressionAttributeValues: Record<string, string> } };
     // Started from today's bucket (not the forged one).
     expect(cmd.input.ExpressionAttributeValues[':b']).not.toBe('not-a-bucket');
+  });
+
+  it('ignores a forged central cursor whose sk exceeds the DynamoDB key-size limit rather than erroring', async () => {
+    // DynamoDB rejects an ExclusiveStartKey whose sort key is over 1024 bytes
+    // with a ValidationException before reading anything.
+    ddbSendMock.mockImplementation(async (cmd: { input: { ExclusiveStartKey?: { sk?: unknown } } }) => {
+      const sk = cmd.input.ExclusiveStartKey?.sk;
+      if (typeof sk === 'string' && Buffer.byteLength(sk, 'utf8') > 1024) {
+        throw Object.assign(
+          new Error(
+            'The provided starting key is invalid: One or more parameter values were invalid: ' +
+              'Aggregated size of all range keys has exceeded the size limit of 1024 bytes',
+          ),
+          { name: 'ValidationException' },
+        );
+      }
+      return { Items: [] };
+    });
+    const now = Date.now();
+    const today = `day#${new Date(now).toISOString().slice(0, 10)}`;
+    const yesterday = `day#${new Date(now - 86400_000).toISOString().slice(0, 10)}`;
+    // Real buckets, a consistent floor and d, and an sk that matches the
+    // `ts#YYYY-MM-DDT` prefix but is far longer than any real `ts#<iso>#<uuid>` key.
+    const oversizedSk = `ts#2026-07-01T${'A'.repeat(2000)}`;
+    const forged = Buffer.from(
+      JSON.stringify({ b: today, f: yesterday, d: 3, sk: oversizedSk, p: 'principal#arn:aws:iam::1:role/X' }),
+      'utf8',
+    ).toString('base64url');
+    const r = (await handler(centralEvent(['BBG-Admin-Wildcard'], { cursor: forged }))) as { statusCode: number };
+    // Oversized sk → cursor ignored (fail-safe: start from today's newest rows), still 200.
+    expect(r.statusCode).toBe(200);
+    const cmd = ddbSendMock.mock.calls[0][0] as { input: { ExclusiveStartKey?: Record<string, unknown> } };
+    expect(cmd.input.ExclusiveStartKey).toBeUndefined();
   });
 });

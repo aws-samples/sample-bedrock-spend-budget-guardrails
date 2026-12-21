@@ -1,9 +1,10 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { NonCancelableCustomEvent } from '@cloudscape-design/components';
 import {
   confirmResetPassword,
   confirmSignIn,
   fetchAuthSession,
+  getCurrentUser,
   resetPassword,
   signIn,
   signOut as amplifySignOut,
@@ -42,6 +43,8 @@ interface AuthCtx {
 
 interface AuthGateProps {
   children: (ctx: AuthCtx) => ReactNode;
+  /** Show the passkey sign-in button (`BbgConfig.webAuthnEnabled`, F-12). */
+  webAuthnEnabled?: boolean;
 }
 
 /**
@@ -60,7 +63,48 @@ export const displayNameFromPayload = (payload: Record<string, unknown> | undefi
   return (payload.email as string | undefined)?.trim() ?? '';
 };
 
-export const AuthGate = ({ children }: AuthGateProps) => {
+/** The one non-error notice shown in the alert slot, after a completed reset (F-14). */
+const PASSWORD_RESET_NOTICE = 'Password reset. Sign in with your new password.';
+
+/**
+ * How long the new-password form stays up. Cognito keeps the
+ * NEW_PASSWORD_REQUIRED challenge session for the app client's
+ * AuthSessionValidity (3 minutes by default, and never less); once it has
+ * lapsed every confirmSignIn fails, so the form gives way to sign-in a
+ * little before that (F-16).
+ */
+const NEW_PASSWORD_SESSION_MS = 3 * 60 * 1000 - 15 * 1000;
+
+/**
+ * The signed-in address: the ID token's email claim when it is set, else
+ * `typed` (what the user entered), else the address the session was signed
+ * in with (F-11, F-15). Always non-empty for a live session.
+ */
+const sessionEmail = async (payload: Record<string, unknown> | undefined, typed?: string): Promise<string> => {
+  const claim = payload?.email;
+  if (typeof claim === 'string' && claim) return claim;
+  if (typed) return typed;
+  const u = await getCurrentUser();
+  return u.signInDetails?.loginId || u.username;
+};
+
+/** Amplify refuses a new sign-in while it still holds a session. */
+const isAlreadySignedIn = (err: unknown): boolean =>
+  (err as Error)?.name === 'UserAlreadyAuthenticatedException';
+
+/** The browser prompt was dismissed or timed out. Amplify wraps the browser's
+ *  NotAllowedError in PasskeyAuthenticationCanceled, "...has been canceled." (F-23). */
+const isPasskeyCancel = (err: unknown): boolean => {
+  const name = (err as Error)?.name ?? '';
+  const msg = (err as Error)?.message ?? '';
+  return (
+    name === 'PasskeyAuthenticationCanceled' ||
+    name === 'NotAllowedError' ||
+    /NotAllowedError|cancell?ed/.test(msg)
+  );
+};
+
+export const AuthGate = ({ children, webAuthnEnabled = true }: AuthGateProps) => {
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -69,16 +113,53 @@ export const AuthGate = ({ children }: AuthGateProps) => {
   const [error, setError] = useState<string | undefined>();
   const [submitting, setSubmitting] = useState(false);
 
+  // The navigation links stay clickable while a request is in flight, so each
+  // handler checks after an await that the user is still on the screen the
+  // answer belongs to, and drops it otherwise (F-17).
+  const phaseRef = useRef(phase);
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
+  const isOn = (...kinds: Phase['kind'][]) => kinds.includes(phaseRef.current.kind);
+
+  /** Enter the app with the session Amplify now holds. */
+  const enter = async (typed?: string) => {
+    const s = await fetchAuthSession();
+    const payload = s.tokens?.idToken?.payload as Record<string, unknown> | undefined;
+    if (!payload) throw new Error('No session after sign-in.');
+    const e = await sessionEmail(payload, typed);
+    setEmail(e);
+    setDisplayName(displayNameFromPayload(payload) || e);
+    setPhase({ kind: 'signed-in' });
+    setPassword('');
+  };
+
+  /** A sign-in refused because a session already exists (for example the
+   *  session check at mount failed on the network but Amplify kept the
+   *  tokens): adopt that session (F-13). False when there is none to adopt. */
+  const resumeExistingSession = async (): Promise<boolean> => {
+    try {
+      await enter();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
         const s = await fetchAuthSession();
-        const idEmail = s.tokens?.idToken?.payload.email as string | undefined;
-        if (s.tokens?.idToken && idEmail) {
+        const payload = s.tokens?.idToken?.payload as Record<string, unknown> | undefined;
+        // A live session never lands on the sign-in form, also when its ID
+        // token has no email claim: Amplify refuses every sign-in while it
+        // holds one, and the form has no way to sign out (F-11).
+        if (payload) {
+          const idEmail = await sessionEmail(payload);
           if (!cancelled) {
             setEmail(idEmail);
-            setDisplayName(displayNameFromPayload(s.tokens.idToken.payload) || idEmail);
+            setDisplayName(displayNameFromPayload(payload) || idEmail);
             setPhase({ kind: 'signed-in' });
           }
           return;
@@ -92,6 +173,16 @@ export const AuthGate = ({ children }: AuthGateProps) => {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (phase.kind !== 'new-password') return;
+    const timer = setTimeout(() => {
+      setPassword('');
+      setError('Your sign-in session expired. Sign in again with your temporary password.');
+      setPhase({ kind: 'sign-in' });
+    }, NEW_PASSWORD_SESSION_MS);
+    return () => clearTimeout(timer);
+  }, [phase.kind]);
 
   const onSignOut = async () => {
     try {
@@ -112,13 +203,9 @@ export const AuthGate = ({ children }: AuthGateProps) => {
     setError(undefined);
     try {
       const r = await signIn({ username: email, password });
+      if (!isOn('sign-in')) return;
       if (r.isSignedIn) {
-        const s = await fetchAuthSession();
-        const e = (s.tokens?.idToken?.payload.email as string) ?? email;
-        setEmail(e);
-        setDisplayName(displayNameFromPayload(s.tokens?.idToken?.payload) || e);
-        setPhase({ kind: 'signed-in' });
-        setPassword('');
+        await enter(email);
         return;
       }
       const next = r.nextStep.signInStep;
@@ -129,6 +216,8 @@ export const AuthGate = ({ children }: AuthGateProps) => {
       }
       setError(`Unsupported sign-in challenge: ${next}`);
     } catch (err) {
+      if (!isOn('sign-in')) return;
+      if (isAlreadySignedIn(err) && (await resumeExistingSession())) return;
       setError((err as Error).message);
     } finally {
       setSubmitting(false);
@@ -154,22 +243,16 @@ export const AuthGate = ({ children }: AuthGateProps) => {
         username: email,
         options: { authFlowType: 'USER_AUTH', preferredChallenge: 'WEB_AUTHN' },
       });
+      if (!isOn('sign-in')) return;
       if (r.isSignedIn) {
-        const s = await fetchAuthSession();
-        const e = (s.tokens?.idToken?.payload.email as string) ?? email;
-        setEmail(e);
-        setDisplayName(displayNameFromPayload(s.tokens?.idToken?.payload) || e);
-        setPhase({ kind: 'signed-in' });
+        await enter(email);
         return;
       }
       setError(`Unexpected sign-in step: ${r.nextStep.signInStep}`);
     } catch (err) {
-      const msg = (err as Error).message ?? '';
-      setError(
-        msg.includes('NotAllowedError') || msg.includes('cancelled')
-          ? 'Passkey / security key sign-in cancelled.'
-          : msg,
-      );
+      if (!isOn('sign-in')) return;
+      if (isAlreadySignedIn(err) && (await resumeExistingSession())) return;
+      setError(isPasskeyCancel(err) ? 'Passkey / security key sign-in cancelled.' : ((err as Error).message ?? ''));
     } finally {
       setSubmitting(false);
     }
@@ -180,18 +263,17 @@ export const AuthGate = ({ children }: AuthGateProps) => {
     setError(undefined);
     try {
       const r = await confirmSignIn({ challengeResponse: password });
+      if (!isOn('new-password')) return;
       if (r.isSignedIn) {
-        const s = await fetchAuthSession();
-        const e = (s.tokens?.idToken?.payload.email as string) ?? email;
-        setEmail(e);
-        setDisplayName(displayNameFromPayload(s.tokens?.idToken?.payload) || e);
-        setPhase({ kind: 'signed-in' });
-        setPassword('');
+        await enter(email);
         return;
       }
+      // The challenge cannot go on from here: back to sign-in, not a dead end (F-16).
       setError(`Unexpected sign-in step after new password: ${r.nextStep.signInStep}`);
+      setPassword('');
+      setPhase({ kind: 'sign-in' });
     } catch (err) {
-      setError((err as Error).message);
+      if (isOn('new-password')) setError((err as Error).message);
     } finally {
       setSubmitting(false);
     }
@@ -202,9 +284,10 @@ export const AuthGate = ({ children }: AuthGateProps) => {
     setError(undefined);
     try {
       await resetPassword({ username: email });
+      if (!isOn('forgot-start')) return;
       setPhase({ kind: 'forgot-confirm', username: email });
     } catch (err) {
-      setError((err as Error).message);
+      if (isOn('forgot-start')) setError((err as Error).message);
     } finally {
       setSubmitting(false);
     }
@@ -220,12 +303,14 @@ export const AuthGate = ({ children }: AuthGateProps) => {
         confirmationCode: code,
         newPassword: password,
       });
+      // The reset happened even if the user has gone back to sign-in: say so there.
+      if (!isOn('forgot-confirm', 'sign-in')) return;
       setPhase({ kind: 'sign-in' });
-      setError('Password reset. Sign in with your new password.');
+      setError(PASSWORD_RESET_NOTICE);
       setCode('');
       setPassword('');
     } catch (err) {
-      setError((err as Error).message);
+      if (isOn('forgot-confirm')) setError((err as Error).message);
     } finally {
       setSubmitting(false);
     }
@@ -263,7 +348,7 @@ export const AuthGate = ({ children }: AuthGateProps) => {
           {error && (
             <Box margin={{ bottom: 'm' }}>
               <Alert
-                type={error.includes('reset') ? 'success' : 'error'}
+                type={error === PASSWORD_RESET_NOTICE ? 'success' : 'error'}
                 dismissible
                 onDismiss={() => setError(undefined)}
               >
@@ -312,21 +397,23 @@ export const AuthGate = ({ children }: AuthGateProps) => {
                     onChange={(e: NonCancelableCustomEvent<{ value: string }>) => setPassword(e.detail.value)}
                   />
                 </FormField>
-                <Box textAlign="center">
-                  <Button
-                    variant="normal"
-                    iconName="key"
-                    onClick={() => void handlePasskeySignIn()}
-                    disabled={!email || submitting}
-                  >
-                    Sign in with passkey or security key
-                  </Button>
-                  <Box variant="small" color="text-status-inactive" margin={{ top: 'xs' }}>
-                    The browser will pick the authenticator. To use a hardware key (e.g. YubiKey)
-                    when a passkey is also registered, click "Use a different passkey" or
-                    "Other devices" in the system prompt.
+                {webAuthnEnabled && (
+                  <Box textAlign="center">
+                    <Button
+                      variant="normal"
+                      iconName="key"
+                      onClick={() => void handlePasskeySignIn()}
+                      disabled={!email || submitting}
+                    >
+                      Sign in with passkey or security key
+                    </Button>
+                    <Box variant="small" color="text-status-inactive" margin={{ top: 'xs' }}>
+                      The browser will pick the authenticator. To use a hardware key (e.g. YubiKey)
+                      when a passkey is also registered, click "Use a different passkey" or
+                      "Other devices" in the system prompt.
+                    </Box>
                   </Box>
-                </Box>
+                )}
               </SpaceBetween>
             </Form>
           )}
@@ -334,14 +421,27 @@ export const AuthGate = ({ children }: AuthGateProps) => {
           {phase.kind === 'new-password' && (
             <Form
               actions={
-                <Button
-                  variant="primary"
-                  onClick={() => void handleNewPassword()}
-                  loading={submitting}
-                  disabled={password.length < 12}
-                >
-                  Set password & sign in
-                </Button>
+                <SpaceBetween size="xs" direction="horizontal">
+                  <Button
+                    variant="link"
+                    onClick={() => {
+                      setPhase({ kind: 'sign-in' });
+                      setPassword('');
+                      setError(undefined);
+                    }}
+                    disabled={submitting}
+                  >
+                    Back to sign-in
+                  </Button>
+                  <Button
+                    variant="primary"
+                    onClick={() => void handleNewPassword()}
+                    loading={submitting}
+                    disabled={password.length < 12}
+                  >
+                    Set password & sign in
+                  </Button>
+                </SpaceBetween>
               }
             >
               <SpaceBetween size="m">

@@ -52,9 +52,17 @@ export const iamForAccount = async (
 
   const pending = pendingClients.get(cacheKey);
   if (pending) return pending;
-  const assumed = assumeRoleClient(accountId, roleName, cacheKey).finally(() => {
-    pendingClients.delete(cacheKey);
-  });
+  const assumed = assumeRoleClient(accountId, roleName, cacheKey)
+    .catch((err: unknown) => {
+      // An early refresh that fails must not fail callers while the cached
+      // credentials still work (F-19).
+      const current = crossAccountClients.get(cacheKey);
+      if (current && current.expiresAt > Date.now()) return current.client;
+      throw err;
+    })
+    .finally(() => {
+      pendingClients.delete(cacheKey);
+    });
   pendingClients.set(cacheKey, assumed);
   return assumed;
 };
@@ -147,11 +155,31 @@ export const listPolicyEntitiesIfExists = async (
 ): Promise<ListEntitiesForPolicyCommandOutput | undefined> => {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await iam.send(new ListEntitiesForPolicyCommand({ PolicyArn: policyArn }));
+      return await listAllPolicyEntities(iam, policyArn);
     } catch (err) {
       if ((err as { name?: string }).name !== 'NoSuchEntityException') throw err;
       if (attempt >= confirmDelaysMs.length) return undefined;
       await new Promise((resolve) => setTimeout(resolve, confirmDelaysMs[attempt]));
     }
   }
+};
+
+/** Every page of ListEntitiesForPolicy merged into one output: callers detach
+ *  each listed entity before DeletePolicy, so none may be left out (F-20). */
+const listAllPolicyEntities = async (
+  iam: IAMClient,
+  policyArn: string,
+): Promise<ListEntitiesForPolicyCommandOutput> => {
+  const first = await iam.send(new ListEntitiesForPolicyCommand({ PolicyArn: policyArn }));
+  const users = [...(first.PolicyUsers ?? [])];
+  const roles = [...(first.PolicyRoles ?? [])];
+  const groups = [...(first.PolicyGroups ?? [])];
+  let page = first;
+  while (page.IsTruncated && page.Marker) {
+    page = await iam.send(new ListEntitiesForPolicyCommand({ PolicyArn: policyArn, Marker: page.Marker }));
+    users.push(...(page.PolicyUsers ?? []));
+    roles.push(...(page.PolicyRoles ?? []));
+    groups.push(...(page.PolicyGroups ?? []));
+  }
+  return { ...first, PolicyUsers: users, PolicyRoles: roles, PolicyGroups: groups, IsTruncated: false, Marker: undefined };
 };

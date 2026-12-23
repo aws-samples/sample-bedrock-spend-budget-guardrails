@@ -25,7 +25,7 @@ type Phase =
   | { kind: 'loading' }
   | { kind: 'signed-out' }
   | { kind: 'sign-in' }
-  | { kind: 'new-password' }
+  | { kind: 'new-password'; username: string }
   | { kind: 'forgot-start' }
   | { kind: 'forgot-confirm'; username: string }
   | { kind: 'signed-in' };
@@ -121,6 +121,17 @@ export const AuthGate = ({ children, webAuthnEnabled = true }: AuthGateProps) =>
     phaseRef.current = phase;
   }, [phase]);
   const isOn = (...kinds: Phase['kind'][]) => kinds.includes(phaseRef.current.kind);
+  // A new password sent before the form's time ran out can still be accepted:
+  // Cognito keeps the challenge until 3:00, so its answer decides, not the timer.
+  // When the time runs out during that confirm, `expired` records it, and a
+  // failed answer then leaves the form the way the timer would have.
+  const confirming = useRef(false);
+  const expired = useRef(false);
+  const expireNewPassword = () => {
+    setPassword('');
+    setError('Your sign-in session expired. Sign in again with your temporary password.');
+    setPhase({ kind: 'sign-in' });
+  };
 
   /** Enter the app with the session Amplify now holds. */
   const enter = async (typed?: string) => {
@@ -176,10 +187,10 @@ export const AuthGate = ({ children, webAuthnEnabled = true }: AuthGateProps) =>
 
   useEffect(() => {
     if (phase.kind !== 'new-password') return;
+    expired.current = false;
     const timer = setTimeout(() => {
-      setPassword('');
-      setError('Your sign-in session expired. Sign in again with your temporary password.');
-      setPhase({ kind: 'sign-in' });
+      expired.current = true;
+      if (!confirming.current) expireNewPassword();
     }, NEW_PASSWORD_SESSION_MS);
     return () => clearTimeout(timer);
   }, [phase.kind]);
@@ -198,19 +209,34 @@ export const AuthGate = ({ children, webAuthnEnabled = true }: AuthGateProps) =>
     setPhase({ kind: 'sign-in' });
   };
 
+  /** A sign-in answer dropped because the user moved on (F-17) may still have
+   *  signed in: Amplify stores the tokens before it answers, so sign that
+   *  session out rather than leave it behind the user's form (F-11). */
+  const dropSignedIn = async (isSignedIn: boolean) => {
+    if (!isSignedIn) return;
+    try {
+      await amplifySignOut();
+    } catch {
+      // ignore
+    }
+  };
+
   const handleSignIn = async () => {
     setSubmitting(true);
     setError(undefined);
     try {
       const r = await signIn({ username: email, password });
-      if (!isOn('sign-in')) return;
+      if (!isOn('sign-in')) {
+        await dropSignedIn(r.isSignedIn);
+        return;
+      }
       if (r.isSignedIn) {
         await enter(email);
         return;
       }
       const next = r.nextStep.signInStep;
       if (next === 'CONFIRM_SIGN_IN_WITH_NEW_PASSWORD_REQUIRED') {
-        setPhase({ kind: 'new-password' });
+        setPhase({ kind: 'new-password', username: email });
         setPassword('');
         return;
       }
@@ -243,7 +269,10 @@ export const AuthGate = ({ children, webAuthnEnabled = true }: AuthGateProps) =>
         username: email,
         options: { authFlowType: 'USER_AUTH', preferredChallenge: 'WEB_AUTHN' },
       });
-      if (!isOn('sign-in')) return;
+      if (!isOn('sign-in')) {
+        await dropSignedIn(r.isSignedIn);
+        return;
+      }
       if (r.isSignedIn) {
         await enter(email);
         return;
@@ -259,13 +288,16 @@ export const AuthGate = ({ children, webAuthnEnabled = true }: AuthGateProps) =>
   };
 
   const handleNewPassword = async () => {
+    if (phase.kind !== 'new-password') return;
+    confirming.current = true;
     setSubmitting(true);
     setError(undefined);
     try {
       const r = await confirmSignIn({ challengeResponse: password });
       if (!isOn('new-password')) return;
       if (r.isSignedIn) {
-        await enter(email);
+        // The account the challenge is for, not what the Email field holds now.
+        await enter(phase.username);
         return;
       }
       // The challenge cannot go on from here: back to sign-in, not a dead end (F-16).
@@ -273,8 +305,11 @@ export const AuthGate = ({ children, webAuthnEnabled = true }: AuthGateProps) =>
       setPassword('');
       setPhase({ kind: 'sign-in' });
     } catch (err) {
-      if (isOn('new-password')) setError((err as Error).message);
+      if (!isOn('new-password')) return;
+      if (expired.current) expireNewPassword();
+      else setError((err as Error).message);
     } finally {
+      confirming.current = false;
       setSubmitting(false);
     }
   };
@@ -286,6 +321,8 @@ export const AuthGate = ({ children, webAuthnEnabled = true }: AuthGateProps) =>
       await resetPassword({ username: email });
       if (!isOn('forgot-start')) return;
       setPhase({ kind: 'forgot-confirm', username: email });
+      // The "New password" field shares `password` with sign-in: start it empty.
+      setPassword('');
     } catch (err) {
       if (isOn('forgot-start')) setError((err as Error).message);
     } finally {
@@ -506,6 +543,8 @@ export const AuthGate = ({ children, webAuthnEnabled = true }: AuthGateProps) =>
                     variant="link"
                     onClick={() => {
                       setPhase({ kind: 'sign-in' });
+                      setPassword('');
+                      setCode('');
                       setError(undefined);
                     }}
                   >

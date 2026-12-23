@@ -22,12 +22,19 @@ const sts = new STSClient({});
 interface CachedClient {
   client: IAMClient;
   expiresAt: number;
+  // An early refresh of these credentials failed: serve them until they
+  // expire instead of sending another AssumeRole on every call.
+  refreshFailed?: boolean;
 }
 
 const crossAccountClients = new Map<string, CachedClient>();
 // In-flight AssumeRole per cache key, so concurrent misses share one call.
 const pendingClients = new Map<string, Promise<IAMClient>>();
 const CACHE_REFRESH_BUFFER_MS = 5 * 60 * 1000;
+// Minimum validity a cached client must have left to be served when a
+// refresh fails; closer to expiry the caller's IAM calls would hit
+// ExpiredToken, so the AssumeRole error is surfaced instead.
+const FALLBACK_MIN_VALIDITY_MS = 60 * 1000;
 
 /**
  * Returns an `IAMClient` scoped to the given account. For the home
@@ -49,21 +56,37 @@ export const iamForAccount = async (
   if (cached && cached.expiresAt - Date.now() > CACHE_REFRESH_BUFFER_MS) {
     return cached.client;
   }
+  // Cached credentials with at least FALLBACK_MIN_VALIDITY_MS left still work.
+  const usable = cached && cached.expiresAt - Date.now() > FALLBACK_MIN_VALIDITY_MS ? cached.client : undefined;
+  // An early refresh already failed: serve the cached client until it is
+  // close to expiry instead of sending another AssumeRole on every call.
+  if (cached?.refreshFailed && usable) return usable;
 
+  // Inside the refresh window the cached credentials still work: serve them
+  // while the refresh runs, rather than make the caller wait on STS.
   const pending = pendingClients.get(cacheKey);
-  if (pending) return pending;
+  if (pending) return usable ?? pending;
   const assumed = assumeRoleClient(accountId, roleName, cacheKey)
     .catch((err: unknown) => {
       // An early refresh that fails must not fail callers while the cached
-      // credentials still work (F-19).
+      // credentials still work (F-19), but must not hand out a client that
+      // is about to expire either.
       const current = crossAccountClients.get(cacheKey);
-      if (current && current.expiresAt > Date.now()) return current.client;
+      if (current && current.expiresAt - Date.now() > FALLBACK_MIN_VALIDITY_MS) {
+        current.refreshFailed = true;
+        return current.client;
+      }
       throw err;
     })
     .finally(() => {
       pendingClients.delete(cacheKey);
     });
   pendingClients.set(cacheKey, assumed);
+  if (usable) {
+    // Nobody awaits this refresh; a failure marks the cached entry above.
+    assumed.catch(() => undefined);
+    return usable;
+  }
   return assumed;
 };
 
@@ -164,22 +187,27 @@ export const listPolicyEntitiesIfExists = async (
   }
 };
 
-/** Every page of ListEntitiesForPolicy merged into one output: callers detach
- *  each listed entity before DeletePolicy, so none may be left out (F-20). */
+/** IAM's largest ListEntitiesForPolicy page (MaxItems). */
+const MAX_ENTITIES_PER_PAGE = 1000;
+
+/** Every entity attached to the policy, read in one ListEntitiesForPolicy page:
+ *  callers detach each listed entity before DeletePolicy, so none may be left
+ *  out (F-20). Pages fetched with a Marker come from a list that can change
+ *  between requests (a detach on a page already read can move a later entity
+ *  behind the Marker), so they are never merged: a listing that does not fit
+ *  the default page is re-read from the start in IAM's largest page, and one
+ *  that does not fit that is refused. */
 const listAllPolicyEntities = async (
   iam: IAMClient,
   policyArn: string,
 ): Promise<ListEntitiesForPolicyCommandOutput> => {
   const first = await iam.send(new ListEntitiesForPolicyCommand({ PolicyArn: policyArn }));
-  const users = [...(first.PolicyUsers ?? [])];
-  const roles = [...(first.PolicyRoles ?? [])];
-  const groups = [...(first.PolicyGroups ?? [])];
-  let page = first;
-  while (page.IsTruncated && page.Marker) {
-    page = await iam.send(new ListEntitiesForPolicyCommand({ PolicyArn: policyArn, Marker: page.Marker }));
-    users.push(...(page.PolicyUsers ?? []));
-    roles.push(...(page.PolicyRoles ?? []));
-    groups.push(...(page.PolicyGroups ?? []));
+  if (!first.IsTruncated) return first;
+  const all = await iam.send(
+    new ListEntitiesForPolicyCommand({ PolicyArn: policyArn, MaxItems: MAX_ENTITIES_PER_PAGE }),
+  );
+  if (all.IsTruncated) {
+    throw new Error(`ListEntitiesForPolicy ${policyArn}: listing does not fit one page of ${MAX_ENTITIES_PER_PAGE}`);
   }
-  return { ...first, PolicyUsers: users, PolicyRoles: roles, PolicyGroups: groups, IsTruncated: false, Marker: undefined };
+  return all;
 };

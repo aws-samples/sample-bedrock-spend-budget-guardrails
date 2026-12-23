@@ -32,10 +32,6 @@ describe('GET /admin/identities groups-claim compat scope', () => {
       'bracketed string, no bbg:scope',
       { 'cognito:groups': '[BBG-Admin-111111111111 Team,BBG-Admin-Wildcard]' },
     ],
-    [
-      'comma-separated string, no bbg:scope',
-      { 'cognito:groups': 'BBG-Admin-111111111111,Team,BBG-Admin-Wildcard' },
-    ],
   ])(
     'a group whose name merely contains BBG-Admin-Wildcard does not grant the unfiltered listing (%s)',
     async (_label, claims) => {
@@ -61,4 +57,19 @@ describe('GET /admin/identities groups-claim compat scope', () => {
       expect(body.items.map((i) => i.principal)).toEqual([inScope]);
     },
   );
+
+  // In the comma form any name may be part of a comma-named group, so it
+  // grants no scope at all (C2 scan 6 F-01).
+  it('the comma-separated string form grants no scope (no bbg:scope)', async () => {
+    const event = {
+      routeKey: 'GET /admin/identities',
+      requestContext: {
+        authorizer: { jwt: { claims: { 'cognito:groups': 'BBG-Admin-111111111111,Team,BBG-Admin-Wildcard' } } },
+      },
+      queryStringParameters: {},
+    } as unknown as APIGatewayProxyEventV2WithJWTAuthorizer;
+    const r = (await handler(event)) as { statusCode: number };
+    expect(r.statusCode).toBe(403);
+    expect(ddbSendMock).not.toHaveBeenCalled();
+  });
 });

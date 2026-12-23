@@ -20,6 +20,17 @@ import { BbgNodejsFunction } from "./constructs/nodejs-fn.js";
 import { BedrockLoggingConfig } from "./constructs/bedrock-logging-config.js";
 import type { DataStack } from "./data-stack.js";
 
+/**
+ * Reads `bbg:createManagementEventsTrail`: a plain boolean (or its string
+ * form) applies to every stage; a per-stage map, the same shape as
+ * `bbg:domainNames`, applies per stage. Anything unset means true, the default.
+ */
+export const createsManagementEventsTrail = (raw: unknown, stagePrefix: string): boolean => {
+  const value =
+    raw !== null && typeof raw === "object" ? (raw as Record<string, unknown>)[stagePrefix] : raw;
+  return value !== false && value !== "false";
+};
+
 export interface MeteringStackProps extends cdk.StackProps {
   readonly stagePrefix: string;
   readonly data: DataStack;
@@ -192,22 +203,24 @@ export class MeteringStack extends cdk.Stack {
     // Opt OUT with operator-config `bbg:createManagementEventsTrail: false` if
     // the account/org already has a management trail (Control Tower, org trail),
     // to avoid a redundant second trail (a second copy of management events is
-    // NOT free). We do NOT add data-event selectors here, so there is no
-    // basic-vs-advanced selector clobber (the failure mode of the removed
-    // per-stage data-events trail).
-    const rawCreateTrail = this.node.tryGetContext(
-      "bbg:createManagementEventsTrail",
+    // NOT free). A per-stage map (`{ "dev": false }`) lets one stage rely on
+    // another stage's trail in the same account. We do NOT add data-event
+    // selectors here, so there is no basic-vs-advanced selector clobber (the
+    // failure mode of the removed per-stage data-events trail).
+    const createManagementTrail = createsManagementEventsTrail(
+      this.node.tryGetContext("bbg:createManagementEventsTrail"),
+      stagePrefix,
     );
-    const createManagementTrail =
-      rawCreateTrail !== false && rawCreateTrail !== "false";
     if (isHomeRegion && createManagementTrail) {
       const mgmtTrailBucket = new s3.Bucket(this, "ManagementTrailBucket", {
         bucketName: `${stagePrefix}-bbg-mgmt-trail-${this.account}-${meteredRegion}`,
         blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
         encryption: s3.BucketEncryption.KMS_MANAGED, // AWS-managed aws/s3 key — CT-compatible, satisfies CT.S3.PR.10.
         enforceSSL: true,
-        removalPolicy,
-        autoDeleteObjects: stagePrefix !== "prod",
+        // Kept in every stage, so turning a stage's trail off (or deleting
+        // the stack) leaves the trail's logs in place; the 7-day expiry
+        // below still ages them out. No auto-delete.
+        removalPolicy: cdk.RemovalPolicy.RETAIN,
         lifecycleRules: [
           { id: "expire-mgmt-trail", expiration: Duration.days(7) },
         ],

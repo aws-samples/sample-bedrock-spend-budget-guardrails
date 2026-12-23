@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NonCancelableCustomEvent } from '@cloudscape-design/components';
 import Badge from '@cloudscape-design/components/badge';
 import Box from '@cloudscape-design/components/box';
@@ -82,6 +82,7 @@ interface PricingRow {
   routingDimensions?: Record<string, unknown>;
   model: string;
   displayName?: string;
+  notes?: string;
   provider?: string;
   source?: string;
   dimensions: Partial<Record<DimensionKind, DimensionDef>>;
@@ -145,6 +146,7 @@ const hydrateRow = (it: Record<string, unknown>): PricingRow => {
   const r: PricingRow = {
     model: String(it.model ?? ''),
     displayName: typeof it.displayName === 'string' ? it.displayName : undefined,
+    notes: typeof it.notes === 'string' ? it.notes : undefined,
     provider: typeof it.provider === 'string' ? it.provider : undefined,
     inputPer1k: numberOrUndef(it.inputPer1k),
     outputPer1k: numberOrUndef(it.outputPer1k),
@@ -229,7 +231,7 @@ const formFromRow = (row: PricingRow | undefined): OverrideFormState => {
   return {
     model: row.model,
     displayName: row.displayName ?? '',
-    notes: '',
+    notes: row.notes ?? '',
     dims,
   };
 };
@@ -239,20 +241,39 @@ export const PricingOverrides = ({ config }: { config: BbgConfig }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>();
   const [editing, setEditing] = useState<{ row?: PricingRow; form: OverrideFormState } | undefined>();
+  const [editorError, setEditorError] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
+  // The model whose DELETE is in flight (Delete is off while one is, so at most one).
+  const [deleting, setDeleting] = useState<string | undefined>();
   const [selected, setSelected] = useState<Array<PricingRow & { dimensionsKey: string }>>([]);
   const { confirm: confirmAction, dialog: confirmDialog } = useConfirm();
 
+  // Reloads overlap (page open, a save and a delete each start one). Only the
+  // newest may write the table, so a list read before a later change never
+  // replaces the list read after it.
+  const reloadSeq = useRef(0);
   const reload = useCallback(async () => {
+    const seq = ++reloadSeq.current;
     setLoading(true);
     try {
       const data = await api.listPricing(config);
-      setRows((data.items as Array<Record<string, unknown>>).map(hydrateRow));
+      if (seq !== reloadSeq.current) return;
+      const next = (data.items as Array<Record<string, unknown>>).map(hydrateRow);
+      setRows(next);
+      // The selection holds row objects from when they were clicked: swap in
+      // the rows just read, and drop any row that is gone, so Edit starts from
+      // the stored prices and Delete is off for a deleted row.
+      setSelected((cur) =>
+        cur.flatMap((s) => {
+          const r = next.find((n) => n.model === s.model);
+          return r ? [{ ...r, dimensionsKey: dimensionsKey(r) }] : [];
+        }),
+      );
       setError(undefined);
     } catch (err) {
-      setError((err as Error).message);
+      if (seq === reloadSeq.current) setError((err as Error).message);
     } finally {
-      setLoading(false);
+      if (seq === reloadSeq.current) setLoading(false);
     }
   }, [config]);
 
@@ -260,21 +281,29 @@ export const PricingOverrides = ({ config }: { config: BbgConfig }) => {
     void reload();
   }, [reload]);
 
-  const openEditor = (row?: PricingRow) =>
+  const openEditor = (row?: PricingRow) => {
+    setEditorError(undefined);
     setEditing({ row, form: formFromRow(row) });
+  };
 
   const submit = async () => {
     if (!editing) return;
     const f = editing.form;
+    setEditorError(undefined);
     if (!f.model.trim()) {
-      setError('Model ID is required.');
+      setEditorError('Model ID is required.');
       return;
     }
     const dimensions: Record<string, { unit: string; pricePerUnit: number; label?: string }> = {};
     for (const d of f.dims) {
+      // Number('') is 0: a blank price must not be saved as a $0 rate.
+      if (!d.price.trim()) {
+        setEditorError(`Price for ${DIMENSION_LABEL[d.kind]} is required.`);
+        return;
+      }
       const price = Number(d.price);
       if (!Number.isFinite(price)) {
-        setError(`Price for ${DIMENSION_LABEL[d.kind]} must be a number.`);
+        setEditorError(`Price for ${DIMENSION_LABEL[d.kind]} must be a number.`);
         return;
       }
       dimensions[d.kind] = {
@@ -284,11 +313,25 @@ export const PricingOverrides = ({ config }: { config: BbgConfig }) => {
       };
     }
     if (Object.keys(dimensions).length === 0) {
-      setError('Add at least one dimension before saving.');
+      setEditorError('Add at least one dimension before saving.');
       return;
     }
     setSaving(true);
     try {
+      if (editing.row) {
+        // Edit updates an existing row: if it is gone from the server (deleted
+        // after this dialog opened, possibly by a DELETE that reported an
+        // error after the server applied it), do not PUT it back.
+        // shortcut: a delete that lands between this read and the upsert still
+        // re-creates the row; a "must exist" condition on the upsert route
+        // would close that gap if it shows up in practice.
+        const current = await api.listPricing(config);
+        if (!current.items.some((it) => String(it.model ?? '') === f.model.trim())) {
+          setEditing(undefined);
+          setError(`Pricing row for ${f.model.trim()} no longer exists.`);
+          return;
+        }
+      }
       // Backwards-compat: also send legacy inputPer1k/outputPer1k if those
       // dimensions are present so older readers see real numbers too.
       await api.upsertPricingOverride(config, {
@@ -304,7 +347,7 @@ export const PricingOverrides = ({ config }: { config: BbgConfig }) => {
       setEditing(undefined);
       await reload();
     } catch (err) {
-      setError((err as Error).message);
+      setEditorError((err as Error).message);
     } finally {
       setSaving(false);
     }
@@ -323,11 +366,17 @@ export const PricingOverrides = ({ config }: { config: BbgConfig }) => {
       destructive: true,
     });
     if (!ok) return;
+    setDeleting(row.model);
     try {
       await api.deletePricingOverride(config, row.model);
+      // An Edit dialog opened while the delete was pending edits a row that
+      // no longer exists: close it rather than let Save PUT it back.
+      setEditing((cur) => (cur?.row?.model === row.model ? undefined : cur));
       await reload();
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setDeleting(undefined);
     }
   };
 
@@ -384,7 +433,7 @@ export const PricingOverrides = ({ config }: { config: BbgConfig }) => {
                 Edit
               </Button>
               <Button
-                disabled={selected.length !== 1}
+                disabled={selected.length !== 1 || deleting !== undefined || saving}
                 onClick={() => selected[0] && void remove(selected[0])}
               >
                 Delete
@@ -494,22 +543,31 @@ export const PricingOverrides = ({ config }: { config: BbgConfig }) => {
         <Modal
           visible
           size="large"
-          onDismiss={() => setEditing(undefined)}
+          // Like the disabled Cancel button, Esc, the X and the overlay cannot
+          // close the editor while a save is pending.
+          onDismiss={() => {
+            if (!saving) setEditing(undefined);
+          }}
           header={editing.row ? `Edit pricing for ${editing.row.model}` : 'Add pricing override'}
           footer={
             <Box float="right">
               <SpaceBetween direction="horizontal" size="xs">
-                <Button variant="link" onClick={() => setEditing(undefined)}>
+                <Button variant="link" disabled={saving} onClick={() => setEditing(undefined)}>
                   Cancel
                 </Button>
-                <Button variant="primary" loading={saving} onClick={() => void submit()}>
+                <Button
+                  variant="primary"
+                  loading={saving}
+                  disabled={deleting !== undefined && editing.row?.model === deleting}
+                  onClick={() => void submit()}
+                >
                   Save override
                 </Button>
               </SpaceBetween>
             </Box>
           }
         >
-          <Form>
+          <Form errorText={editorError}>
             <SpaceBetween direction="vertical" size="m">
               {(editing.row?.contextTiers?.length || Object.keys(editing.row?.routingDimensions ?? {}).length > 0) && (
                 <Box>Editing base rates. Existing routing and long-context rates are preserved.</Box>

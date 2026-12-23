@@ -117,11 +117,11 @@ describe('GET /admin/identities response size', () => {
     expect(all).toHaveLength(rows.length);
   });
 
-  it('ignores a forged cursor: a floor older than the 30-day window, a non-canonical time, or an oversized key', async () => {
+  it('ignores a forged cursor: a floor later than now - h, a non-canonical time, or an oversized key', async () => {
     const now = Date.now();
     const enc = (c: unknown) => Buffer.from(JSON.stringify(c), 'utf8').toString('base64url');
     const forged = [
-      enc({ t: new Date(now - 800 * 3600 * 1000).toISOString(), h: 720 }),
+      enc({ t: new Date(now).toISOString(), h: 720 }),
       enc({ t: '2026', h: 1 }),
       enc({ t: new Date(now - 3600 * 1000).toISOString(), h: 1, s: 'x'.repeat(2049) }),
       enc({ t: new Date(now - 3600 * 1000).toISOString(), h: 1000 }),

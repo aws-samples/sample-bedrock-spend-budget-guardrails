@@ -8,6 +8,38 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-23
+
+A minor release, by the definitions at the top of this file: `bbg:createManagementEventsTrail` gains a per-stage form, the management-events trail's log bucket is now kept, and there are security and correctness fixes for admin scope, the activity and identities API, cross-account IAM and the web app. No `bbg:*` key, key schema, route or metric is renamed or removed. An install that turns off a non-prod stage's trail should follow the two-deploy order under Changed.
+
+### Added
+
+- Operator config: `bbg:createManagementEventsTrail` also takes a per-stage map (same shape as `bbg:domainNames`), so one stage can rely on another stage's management-events trail in the same account and use one CloudTrail trail slot instead of two. A plain boolean still applies to every stage, and the default is unchanged: BBG creates its own trail.
+
+### Changed
+
+- The management-events trail's S3 bucket (`<stage>-bbg-mgmt-trail-<account>-<region>`) is now kept in every stage when its trail is turned off or the stage is removed, and its objects are no longer auto-deleted. Its 7-day expiry still applies, so kept logs age out on their own. To delete it by hand: `aws s3 rb s3://<stage>-bbg-mgmt-trail-<account>-<region> --force`.
+- Upgrading an install that already runs BBG's trail in a non-prod stage: deploy this version first, then turn that stage's trail off in a second deploy. Doing both in one deploy still empties and deletes the stage's bucket, because the old auto-delete runs when the bucket leaves the stack.
+
+### Security
+
+- Admin scope for tokens without `bbg:scope`: the comma-separated form of `cognito:groups` now grants no scope at all, since any name in it may be part of a comma-named group (before, it still granted `BBG-Admin-<account>`). A lone bracketed name such as `[BBG-Admin-Wildcard]` no longer grants the wildcard, since it may be one group named that way. Tokens from BBG's own sign-in carry `bbg:scope` and are not affected.
+- Admin scope: a `bbg:scope` claim in the authorizer's bracketed form (`[111122223333 222233334444]`) is now honoured instead of falling back to `cognito:groups`.
+- Web, sign-in: a sign-in that completes after the user has moved on to "Forgot password?" is signed out again. Before, its session stayed behind the form, and the next sign-in entered the app as that user whatever credentials were typed.
+- Updated `jsdom` from 25 to 27.4, which updates `parse5` to 8.1.1 to resolve a denial-of-service advisory in its HTML parser. Both are used only by the web app's unit tests and are not part of the deployed app. No configuration or operator action is needed.
+
+### Fixed
+
+- `GET /admin/activity`: a cursor keeps the `type` filter of the page that issued it; a cursor dated after today is ignored; a page that ends on the last row of the window no longer returns a cursor to an empty page; and a cursor from before `days` was carried reports the days it walks.
+- `GET /admin/identities`: a cursor whose floor is later than its window allows is ignored, and a real cursor no longer expires an hour after the first page.
+- `GET /admin/principal-activity` cuts a page at 5 MB and returns a `cursor` to the rest, instead of failing on very large rows.
+- `GET /me/activity`: a `user#` row that names another user is never returned, and a legacy `user#<email>` partition full of another user's rows is read in at most 10 Queries.
+- Cross-account IAM: a failed early credential refresh is not retried on every call; the cached credentials are served while the refresh runs and only while at least a minute of validity remains. A deny policy's entities are listed in one page (up to 1,000) instead of merging pages read at different times, so a concurrent detach cannot hide an attached entity and a bad `Marker` cannot loop.
+- Web, Users: after a create, the dialog stays open on its confirmation, so a generated temporary password is shown. The Create and Edit dialogs cannot be closed mid-save. An edit sends only the attributes changed in the form, and the list reloads when the attributes were saved but the group change failed, so a later edit no longer reverts them. An older list no longer replaces a newer one. A failed reload after a row action shows its error instead of the success notice, and a later success no longer hides another action's error.
+- Web, Pricing: Edit opens a row as last loaded, and Edit and Delete turn off once the row is deleted. A blank price is refused instead of saved as $0. Editing an override keeps its notes. The editor cannot be closed mid-save and shows its errors inside the dialog. Delete is off while a delete or a save is pending. An Edit dialog for a row being deleted cannot save and closes when the delete succeeds, and saving an Edit of a row that is gone no longer re-creates it. An older list no longer replaces a newer one.
+- Web, Audit log: changing the window clears the previous window's events, so a failed query no longer leaves them under the new window's label. A superseded query no longer changes the rows, the error or the loading state.
+- Web, sign-in: a new password sent just before the form times out signs the user in when Cognito accepts it; if it is refused, the form returns to sign-in with the expiry notice. The app shows the account that signed in, not an address edited while sign-in was pending. The reset form's New password and Reset code start empty, and Cancel clears them.
+
 ## [2.4.0] - 2026-12-21
 
 A minor release, by the definitions at the top of this file: security and correctness fixes for the identities and activity API, cross-account IAM and the web app. `GET /admin/principal-activity` gains a 400 response, `limit=0` now means 1 on two more routes, and `GET /admin/identities` sorts rows newest-first within each page rather than across the whole walk. No `bbg:*` key, key schema, route or metric changes, and no install needs operator action to upgrade.
@@ -425,7 +457,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.5.0...HEAD
+[2.5.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.5.0
 [2.4.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.4.0
 [2.3.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.3.0
 [2.2.1]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.2.1

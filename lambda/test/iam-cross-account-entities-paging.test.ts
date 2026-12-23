@@ -14,9 +14,10 @@ describe('listPolicyEntitiesIfExists', () => {
   });
 
   // ListEntitiesForPolicy is paged (MaxItems defaults to 100). Callers detach
-  // every listed entity before DeletePolicy, so the result must hold the
-  // entities from every page, not just the first.
-  it('returns the entities from every page when the listing is truncated', async () => {
+  // every listed entity before DeletePolicy, so a truncated first page is
+  // re-read from the start as one page of up to 1000 (C2 scan 6 F-16): pages
+  // read at different times are never merged.
+  it('re-reads a truncated listing as one page and returns every entity', async () => {
     iamMock
       .on(ListEntitiesForPolicyCommand, { PolicyArn: POLICY_ARN })
       .resolves({
@@ -26,10 +27,13 @@ describe('listPolicyEntitiesIfExists', () => {
         IsTruncated: true,
         Marker: 'page-2',
       })
-      .on(ListEntitiesForPolicyCommand, { PolicyArn: POLICY_ARN, Marker: 'page-2' })
+      .on(ListEntitiesForPolicyCommand, { PolicyArn: POLICY_ARN, MaxItems: 1000 })
       .resolves({
-        PolicyRoles: [{ RoleName: 'role-page-2', RoleId: 'R2' }],
-        PolicyUsers: [],
+        PolicyRoles: [
+          { RoleName: 'role-page-1', RoleId: 'R1' },
+          { RoleName: 'role-page-2', RoleId: 'R2' },
+        ],
+        PolicyUsers: [{ UserName: 'user-page-1', UserId: 'U1' }],
         PolicyGroups: [{ GroupName: 'group-page-2', GroupId: 'G2' }],
         IsTruncated: false,
       });
@@ -41,7 +45,9 @@ describe('listPolicyEntitiesIfExists', () => {
     expect(result?.PolicyGroups?.map((g) => g.GroupName)).toEqual(['group-page-2']);
     expect(result?.IsTruncated).not.toBe(true);
     expect(result?.Marker).toBeUndefined();
-    expect(iamMock.commandCalls(ListEntitiesForPolicyCommand)).toHaveLength(2);
+    const calls = iamMock.commandCalls(ListEntitiesForPolicyCommand);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].args[0].input.Marker).toBeUndefined();
   });
 
   it('returns a single untruncated page as is', async () => {

@@ -136,6 +136,13 @@ const redactDetailForSelf = (detail: unknown): Record<string, unknown> => {
  */
 const MAX_IDENTITIES_BODY_BYTES = 5 * 1024 * 1024;
 
+/**
+ * The same budget for /admin/principal-activity: one 1 MB Query page can
+ * serialize to several times its size (a binary `detail` attribute is written
+ * as `{"0":n,...}`), so the page is cut at the last row that fits.
+ */
+const MAX_ACTIVITY_BODY_BYTES = MAX_IDENTITIES_BODY_BYTES;
+
 /** Scan pages read per request (each up to 1 MB), well inside the 10 s Lambda timeout (F-08). */
 const MAX_SCAN_PAGES = 30;
 
@@ -179,10 +186,14 @@ const decodeIdentitiesCursor = (raw: string | undefined, now: number): Identitie
     };
     if (typeof c.t !== 'string') return undefined;
     const t = Date.parse(c.t);
-    // A floor a first page could have set, with an hour for the walk itself.
     if (Number.isNaN(t) || new Date(t).toISOString() !== c.t) return undefined;
-    if (t > now || t < now - (MAX_HOURS + 1) * 3600 * 1000) return undefined;
     if (typeof c.h !== 'number' || !Number.isInteger(c.h) || c.h < MIN_HOURS || c.h > MAX_HOURS) return undefined;
+    // A floor a first page could have set: at or before its now - h. No lower
+    // bound: a walk may be resumed any time later, and dropping its cursor would
+    // restart it from the top and repeat rows already returned. An older floor
+    // only admits rows still in the table (TTL removes idle ones), in the
+    // caller's scope.
+    if (t > now - c.h * 3600 * 1000) return undefined;
     if (c.s !== undefined && !isPartitionKey(c.s)) return undefined;
     if (c.k !== undefined && !isPartitionKey(c.k)) return undefined;
     return { t: c.t, h: c.h, s: c.s, k: c.k };
@@ -201,7 +212,7 @@ const parsePeriodHours = (raw: string | undefined): number => {
 };
 
 /**
- * Central-feed cursor: `{ b, sk?, p?, f, d? }`.
+ * Central-feed cursor: `{ b, sk?, p?, f, d?, t? }`.
  *   b = bucket to resume at (`day#YYYY-MM-DD`)
  *   sk + p = the within-bucket GSI resume position. Both are required together:
  *     a Query against the byDay GSI needs an ExclusiveStartKey carrying the
@@ -213,6 +224,9 @@ const parsePeriodHours = (raw: string | undefined): number => {
  *   d = the `days` the first page asked for, so every page reports the window
  *     it walks rather than whatever `days` the follow-up request carries.
  *     Optional for cursors issued before it existed (those fall back to qs.days).
+ *   t = the `type` filter of the page that issued the cursor (absent = none). The
+ *     resume position lies past rows that filter skipped, so the whole chain
+ *     keeps it; without it, the follow-up request's `type` applies.
  * All fields validated on decode; table/index names are never sourced from the
  * token. Wildcard-only route, but validate anyway in case the gate is loosened.
  */
@@ -224,12 +238,13 @@ interface AdminCursor {
   p?: string;
   f: string;
   d?: number;
+  t?: string;
 }
 
 const encodeAdminCursor = (c: AdminCursor): string =>
   Buffer.from(JSON.stringify(c), 'utf8').toString('base64url');
 
-const decodeAdminCursor = (raw: string | undefined): AdminCursor | undefined => {
+const decodeAdminCursor = (raw: string | undefined, now: number): AdminCursor | undefined => {
   if (!raw) return undefined;
   try {
     const c = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as {
@@ -238,6 +253,7 @@ const decodeAdminCursor = (raw: string | undefined): AdminCursor | undefined => 
       p?: unknown;
       f?: unknown;
       d?: unknown;
+      t?: unknown;
     };
     if (typeof c.b !== 'string' || !BUCKET_RE.test(c.b)) return undefined;
     if (typeof c.f !== 'string' || !BUCKET_RE.test(c.f)) return undefined;
@@ -245,6 +261,9 @@ const decodeAdminCursor = (raw: string | undefined): AdminCursor | undefined => 
     // real days, and a start bucket older than its floor would never stop
     // (bucket keys sort by date).
     if (!isRealDayBucket(c.b) || !isRealDayBucket(c.f) || c.b < c.f) return undefined;
+    // A walk starts at today and only moves back, so no page issues a start
+    // bucket after today; future buckets hold no rows.
+    if (c.b > dayBucket(new Date(now))) return undefined;
     // No wider than the 365-day `days` clamp a first page can ask for.
     if (bucketTime(c.b) - bucketTime(c.f) > 364 * 86400_000) return undefined;
     // sk and p travel together (both or neither).
@@ -266,12 +285,15 @@ const decodeAdminCursor = (raw: string | undefined): AdminCursor | undefined => 
     ) {
       return undefined;
     }
+    // t is a `type` filter: the same 64-character bound as qs.type.
+    if (c.t !== undefined && (typeof c.t !== 'string' || c.t.length < 1 || c.t.length > 64)) return undefined;
     return {
       b: c.b,
       f: c.f,
       d: typeof c.d === 'number' ? c.d : undefined,
       sk: typeof c.sk === 'string' ? c.sk : undefined,
       p: typeof c.p === 'string' ? c.p : undefined,
+      t: typeof c.t === 'string' ? c.t : undefined,
     };
   } catch {
     return undefined;
@@ -298,6 +320,11 @@ const prevBucket = (bucket: string): string =>
  * filter is a FilterExpression (does NOT reduce RCUs; documented tradeoff).
  */
 const MAX_BUCKET_QUERIES = 30;
+// GET /me/activity: page size and Query cap for a user# key, whose rows are
+// filtered to the caller's own (the legacy user#<email> partition can hold
+// another user's rows).
+const FILTERED_PAGE_SIZE = 100;
+const MAX_FILTERED_QUERIES = 10;
 const handleAdminActivity = async (
   event: APIGatewayProxyEventV2WithJWTAuthorizer,
 ): Promise<APIGatewayProxyResultV2> => {
@@ -307,20 +334,26 @@ const handleAdminActivity = async (
   // Reject an over-long type rather than dropping it: no filter would return
   // every type as if it matched.
   if (qs.type && qs.type.length > 64) return json(400, { error: 'type must be at most 64 characters' });
-  const typeFilter = qs.type || undefined;
-
-  const cursor = decodeAdminCursor(qs.cursor);
+  // Read the clock ONCE: two reads can straddle UTC midnight and put the floor
+  // after the start bucket.
+  const now = Date.now();
+  const cursor = decodeAdminCursor(qs.cursor, now);
+  // A resumed page keeps the filter of the page that issued the cursor.
+  const typeFilter = cursor?.t ?? (qs.type || undefined);
   // Up to the full 365-day activity retention. The per-invocation MAX_BUCKET_QUERIES
   // cap + mid-walk cursor bound the work per request regardless of the window.
   // A resumed page walks (and so reports) the window of the page that issued the cursor.
   // NaN (missing/non-numeric) falls back to the default; an explicit 0 clamps to 1.
+  // A cursor without `d` (issued before it existed) still walks b down to f, so
+  // its page reports at least that span.
   const rawDays = parseInt(qs.days ?? '7', 10);
-  const days = cursor?.d ?? Math.min(Math.max(Number.isNaN(rawDays) ? 7 : rawDays, 1), 365);
+  const qsDays = Math.min(Math.max(Number.isNaN(rawDays) ? 7 : rawDays, 1), 365);
+  const days = cursor
+    ? (cursor.d ?? Math.max(qsDays, (bucketTime(cursor.b) - bucketTime(cursor.f)) / 86400_000 + 1))
+    : qsDays;
   // Walk window. First page: anchor today, floor at today-(days-1). Resumed
   // page: both come from the cursor so the window is STABLE across pagination
-  // (days = total reach, not per-page). Read the clock ONCE: two reads can
-  // straddle UTC midnight and put the floor after the start bucket.
-  const now = Date.now();
+  // (days = total reach, not per-page).
   let bucket = cursor ? cursor.b : dayBucket(new Date(now));
   const floorBucket = cursor?.f ?? dayBucket(new Date(now - (days - 1) * 86400_000));
   // Within-bucket GSI resume needs all of {bucket, sk, principal}.
@@ -334,9 +367,9 @@ const handleAdminActivity = async (
   /** The floor bucket was fully drained — the walk is complete. */
   let floorDrained = false;
 
-  while (items.length < limit && queries < MAX_BUCKET_QUERIES) {
-    queries += 1;
-    const r = await ddb.send(
+  // One byDay Query of the current bucket, after the current exclusiveStartKey.
+  const queryBucket = (queryLimit: number) =>
+    ddb.send(
       new QueryCommand({
         TableName: PRINCIPAL_ACTIVITY_TABLE,
         IndexName: 'byDay',
@@ -352,16 +385,32 @@ const handleAdminActivity = async (
           : { ExpressionAttributeNames: { '#b': 'bucket' } }),
         ExpressionAttributeValues: typeFilter ? { ':b': bucket, ':ty': typeFilter } : { ':b': bucket },
         ScanIndexForward: false,
-        Limit: limit - items.length,
+        Limit: queryLimit,
         ExclusiveStartKey: exclusiveStartKey,
       }),
     );
+
+  while (items.length < limit && queries < MAX_BUCKET_QUERIES) {
+    queries += 1;
+    const r = await queryBucket(limit - items.length);
     for (const it of r.Items ?? []) items.push(it);
 
     if (r.LastEvaluatedKey) {
       // More rows in THIS bucket. Carry the FULL GSI key (bucket+sk+principal).
       exclusiveStartKey = r.LastEvaluatedKey as Record<string, unknown>;
       if (items.length >= limit) {
+        // DynamoDB returns a LastEvaluatedKey whenever the Query stops at Limit,
+        // even on the bucket's last row. The floor has no older bucket to fall
+        // back to, so check that a row remains before handing out a cursor whose
+        // only page would be empty.
+        if (bucket === floorBucket && queries < MAX_BUCKET_QUERIES) {
+          queries += 1;
+          const rest = await queryBucket(1);
+          if (!rest.Items?.length && !rest.LastEvaluatedKey) {
+            floorDrained = true;
+            break;
+          }
+        }
         resume = { b: bucket, sk: String(r.LastEvaluatedKey.sk), p: String(r.LastEvaluatedKey.principal) };
         break;
       }
@@ -405,7 +454,12 @@ const handleAdminActivity = async (
     // without it: its real window is unknown, and a guessed `d` could fail the
     // span check and restart the walk.
     cursor: resume
-      ? encodeAdminCursor({ ...resume, f: floorBucket, d: cursor && cursor.d === undefined ? undefined : days })
+      ? encodeAdminCursor({
+          ...resume,
+          f: floorBucket,
+          d: cursor && cursor.d === undefined ? undefined : days,
+          t: typeFilter,
+        })
       : undefined,
     days,
   });
@@ -434,10 +488,13 @@ const handleMyActivity = async (
   const limit = pageLimit(event.queryStringParameters?.limit);
 
   // The legacy user#<email> partition is keyed on an admin-typed address and
-  // may hold another user's rows: keep only those naming the caller.
+  // may hold another user's rows: keep only those naming the caller. When the
+  // username is such an address, user#<username> is that same partition, so a
+  // row there that names another user is dropped too.
   const isCallers = (principal: string, it: Record<string, unknown>): boolean => {
-    if (principal !== legacyUserKey) return true;
+    if (!principal.startsWith('user#')) return true;
     const username = (it.detail as { username?: unknown } | null | undefined)?.username;
+    if (principal !== legacyUserKey && typeof username !== 'string') return true;
     return typeof username === 'string' && usernames.includes(username);
   };
   // Set once any key's read fails, so the other keys stop paging for a request
@@ -450,23 +507,32 @@ const handleMyActivity = async (
   // carries a LastEvaluatedKey), so keep reading that key until it has `limit`
   // rows or is drained — else older rows from other keys would fill the gap.
   // Only the caller's own rows count toward `limit` (F-17).
+  // A page that carries a LastEvaluatedKey holds at least one item, so an
+  // unfiltered key is done within `limit` Queries. A filtered user# key's
+  // rejected rows never count toward `limit`, so it reads full pages and stops
+  // after MAX_FILTERED_QUERIES instead of walking a partition full of another
+  // user's rows one short page at a time (C2 scan 6 F-11).
   const queryKey = async (principal: string): Promise<Record<string, unknown>[]> => {
     const rows: Record<string, unknown>[] = [];
+    const filtered = principal.startsWith('user#');
+    const maxQueries = filtered ? MAX_FILTERED_QUERIES : limit;
     let exclusiveStartKey: Record<string, unknown> | undefined;
+    let queries = 0;
     do {
+      queries += 1;
       const r = await ddb.send(
         new QueryCommand({
           TableName: PRINCIPAL_ACTIVITY_TABLE,
           KeyConditionExpression: 'principal = :p',
           ExpressionAttributeValues: { ':p': principal },
           ScanIndexForward: false,
-          Limit: limit - rows.length,
+          Limit: filtered ? FILTERED_PAGE_SIZE : limit - rows.length,
           ExclusiveStartKey: exclusiveStartKey,
         }),
       );
       for (const it of r.Items ?? []) if (isCallers(principal, it)) rows.push(it);
       exclusiveStartKey = r.LastEvaluatedKey;
-    } while (exclusiveStartKey && rows.length < limit && !failed);
+    } while (exclusiveStartKey && rows.length < limit && queries < maxQueries && !failed);
     return rows;
   };
   // A failed key fails the request (a 5xx, as on the admin activity routes):
@@ -567,16 +633,30 @@ export const handler = async (
         ExclusiveStartKey: exclusiveStartKey,
       }),
     );
-    return json(200, {
-      items: (r.Items ?? []).map((it) => ({
+    const items: Record<string, unknown>[] = [];
+    let cursor = encodeActivityCursor(r.LastEvaluatedKey);
+    let bodyBytes = 0;
+    let lastSk: unknown;
+    for (const it of r.Items ?? []) {
+      const item = {
         ts: it.ts,
         type: it.type,
         summary: it.summary,
         detail: it.detail ?? {},
         actor: it.actor,
-      })),
-      cursor: encodeActivityCursor(r.LastEvaluatedKey),
-    });
+      };
+      // Size as it appears inside the proxy envelope, plus the separating
+      // comma, serialized as json() will write it.
+      bodyBytes += Buffer.byteLength(JSON.stringify(JSON.stringify(item, jsonReplacer)), 'utf8') + 1;
+      if (bodyBytes > MAX_ACTIVITY_BODY_BYTES && items.length > 0) {
+        // Resume right after the last row returned.
+        cursor = encodeActivityCursor({ sk: lastSk });
+        break;
+      }
+      items.push(item);
+      lastSk = it.sk;
+    }
+    return json(200, { items, cursor });
   }
 
   // A resumed page keeps the first page's window (F-02).

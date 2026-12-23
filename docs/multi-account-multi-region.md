@@ -103,7 +103,7 @@ If the customer's organization already runs a CloudTrail org trail (Control Towe
 - Adding Bedrock data event selectors to a busy trail can shift its cost characteristics — operator should review the trail's existing data-event budget first.
 - If the customer's trail has a different S3 bucket layout, BBG's S3-driven identity-cache pipeline needs path-aware ingest (operator config knob).
 
-**Verdict: BEST CHOICE for security-mature orgs.** Document as an alternative to Option B, gated on operator config flag `bbg:existingTrailArn`. When set, BBG skips creating its own trail and instead emits a one-time CloudFormation custom resource that calls `PutEventSelectors` on the customer's trail to add Bedrock data events. The custom resource is idempotent and removes its added selectors on stack delete.
+**What ships today.** The `bbg:existingTrailArn` flag and its `PutEventSelectors` custom resource were never built, and are not needed: identity now comes from management events on the default EventBridge bus, which any multi-region management-events trail delivers. To reuse an existing trail, set `bbg:createManagementEventsTrail` to `false` (every stage) or to a per-stage map such as `{ "dev": false, "prod": true }` ([`operator-config.md`](operator-config.md)). BBG then creates no trail for that stage and relies on the account's existing trail.
 
 ### Summary
 

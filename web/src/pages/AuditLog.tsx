@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { NonCancelableCustomEvent } from '@cloudscape-design/components';
 import Alert from '@cloudscape-design/components/alert';
 import Box from '@cloudscape-design/components/box';
@@ -39,17 +39,21 @@ export const AuditLog = ({ config }: AuditLogProps) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const [filter, setFilter] = useState('');
+  // Only the newest query writes rows, error and `loading`; an older one that
+  // settles later (a window change, Refresh, a repeated mount) changes nothing.
+  const latest = useRef(0);
 
   const fetchAudit = async (h: string): Promise<void> => {
+    const id = ++latest.current;
     setLoading(true);
     setError(undefined);
     try {
       const r = await api.queryAuditLog(config, parseInt(h, 10));
-      setItems(r.items);
+      if (id === latest.current) setItems(r.items);
     } catch (err) {
-      setError((err as Error).message);
+      if (id === latest.current) setError((err as Error).message);
     } finally {
-      setLoading(false);
+      if (id === latest.current) setLoading(false);
     }
   };
 
@@ -81,6 +85,10 @@ export const AuditLog = ({ config }: AuditLogProps) => {
                 onChange={(e: NonCancelableCustomEvent<SelectProps.ChangeDetail>) => {
                   const v = e.detail.selectedOption.value!;
                   setHours(v);
+                  // The rows belong to the old window: drop them, as
+                  // Identities does on a period change, so a failed query
+                  // never leaves them under the new window's label.
+                  setItems([]);
                   void fetchAudit(v);
                 }}
               />

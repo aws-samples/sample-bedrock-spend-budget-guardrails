@@ -10,28 +10,41 @@ with scripts/gen-third-party-licenses.mjs after dependency changes.
 
 ## License summary
 
-- MIT: 217
+- MIT: 201
 - Apache-2.0: 111
 - BSD-3-Clause: 16
-- ISC: 9
-- MIT-0: 5
+- ISC: 8
+- MIT-0: 6
 - BSD-2-Clause: 5
-- BlueOak-1.0.0: 3
+- BlueOak-1.0.0: 4
 - MPL-2.0: 3
 - (MIT OR GPL-3.0-or-later): 1
+- CC0-1.0: 1
 - 0BSD: 1
 
-Total third-party packages: 371
+Total third-party packages: 357
 
 ## Packages
+
+### @acemir/cssom 0.9.33
+- License: MIT
+- Source: acemir/CSSOM
 
 ### @adobe/css-tools 4.5.0
 - License: MIT
 - Source: https://github.com/adobe/css-tools
 
-### @asamuzakjp/css-color 3.2.0
+### @asamuzakjp/css-color 4.1.2
 - License: MIT
 - Source: https://github.com/asamuzaK/cssColor
+
+### @asamuzakjp/dom-selector 6.8.1
+- License: MIT
+- Source: https://github.com/asamuzaK/domSelector
+
+### @asamuzakjp/nwsapi 2.3.9
+- License: MIT
+- Source: https://github.com/dperini/nwsapi
 
 ### @aws-amplify/analytics 7.1.0
 - License: Apache-2.0
@@ -400,23 +413,27 @@ Total third-party packages: 371
 - License: MIT
 - Source: https://code.haverbeke.berlin/codemirror/view
 
-### @csstools/color-helpers 5.1.0
+### @csstools/color-helpers 6.1.3
 - License: MIT-0
 - Source: https://github.com/csstools/postcss-plugins
 
-### @csstools/css-calc 2.1.4
+### @csstools/css-calc 3.4.4
 - License: MIT
 - Source: https://github.com/csstools/postcss-plugins
 
-### @csstools/css-color-parser 3.1.0
+### @csstools/css-color-parser 4.2.8
 - License: MIT
 - Source: https://github.com/csstools/postcss-plugins
 
-### @csstools/css-parser-algorithms 3.0.5
+### @csstools/css-parser-algorithms 4.0.3
 - License: MIT
 - Source: https://github.com/csstools/postcss-plugins
 
-### @csstools/css-tokenizer 3.0.4
+### @csstools/css-syntax-patches-for-csstree 1.1.17
+- License: MIT-0
+- Source: https://github.com/csstools/postcss-plugins
+
+### @csstools/css-tokenizer 4.0.3
 - License: MIT
 - Source: https://github.com/csstools/postcss-plugins
 
@@ -439,6 +456,10 @@ Total third-party packages: 371
 ### @esbuild/linux-x64 0.28.1
 - License: MIT
 - Source: https://github.com/evanw/esbuild
+
+### @exodus/bytes 1.16.0
+- License: MIT
+- Source: https://github.com/ExodusOSS/bytes
 
 ### @formatjs/ecma402-abstract 2.3.6
 - License: MIT
@@ -743,10 +764,6 @@ Total third-party packages: 371
 - License: MIT
 - Source: https://github.com/jeff-lewis/async-hook-jl
 
-### asynckit 0.4.0
-- License: MIT
-- Source: https://github.com/alexindigo/asynckit
-
 ### atomic-batcher 1.0.2
 - License: MIT
 - Source: https://github.com/mafintosh/atomic-batcher
@@ -779,6 +796,10 @@ Total third-party packages: 371
 - License: MIT
 - Source: https://github.com/beatgammit/base64-js
 
+### bidi-js 1.1.0
+- License: MIT
+- Source: https://github.com/lojjic/bidi-js
+
 ### bowser 2.14.1
 - License: MIT
 - Source: https://github.com/bowser-js/bowser
@@ -794,10 +815,6 @@ Total third-party packages: 371
 ### buffer-from 1.1.2
 - License: MIT
 - Source: LinusU/buffer-from
-
-### call-bind-apply-helpers 1.0.2
-- License: MIT
-- Source: https://github.com/ljharb/call-bind-apply-helpers
 
 ### case 1.6.3
 - License: (MIT OR GPL-3.0-or-later)
@@ -823,10 +840,6 @@ Total third-party packages: 371
 - License: MIT
 - Source: https://github.com/codemirror/basic-setup
 
-### combined-stream 1.0.8
-- License: MIT
-- Source: https://github.com/felixge/node-combined-stream
-
 ### constructs 10.8.0
 - License: Apache-2.0
 - Source: https://github.com/aws/constructs
@@ -851,6 +864,10 @@ Total third-party packages: 371
 - License: MIT
 - Source: https://github.com/css-modules/css-selector-tokenizer
 
+### css-tree 3.2.1
+- License: MIT
+- Source: csstree/csstree
+
 ### css.escape 1.5.1
 - License: MIT
 - Source: https://github.com/mathiasbynens/CSS.escape
@@ -859,9 +876,9 @@ Total third-party packages: 371
 - License: MIT
 - Source: https://github.com/mathiasbynens/cssesc
 
-### cssstyle 4.6.0
+### cssstyle 5.3.7
 - License: MIT
-- Source: jsdom/cssstyle
+- Source: https://github.com/jsdom/cssstyle
 
 ### csstype 3.2.3
 - License: MIT
@@ -875,9 +892,9 @@ Total third-party packages: 371
 - License: BSD-3-Clause
 - Source: https://github.com/d3/d3-shape
 
-### data-urls 5.0.0
+### data-urls 6.0.1
 - License: MIT
-- Source: jsdom/data-urls
+- Source: https://github.com/jsdom/data-urls
 
 ### date-fns 2.30.0
 - License: MIT
@@ -890,10 +907,6 @@ Total third-party packages: 371
 ### decimal.js 10.6.0
 - License: MIT
 - Source: https://github.com/MikeMcl/decimal.js
-
-### delayed-stream 1.0.0
-- License: MIT
-- Source: https://github.com/felixge/node-delayed-stream
 
 ### dequal 2.0.3
 - License: MIT
@@ -919,37 +932,17 @@ Total third-party packages: 371
 - License: MIT
 - Source: https://github.com/react-bootstrap/dom-helpers
 
-### dunder-proto 1.0.1
-- License: MIT
-- Source: https://github.com/es-shims/dunder-proto
-
 ### emitter-listener 1.1.2
 - License: BSD-2-Clause
 - Source: https://github.com/othiym23/emitter-listener
 
-### entities 6.0.1
+### entities 9.0.0
 - License: BSD-2-Clause
 - Source: https://github.com/fb55/entities
-
-### es-define-property 1.0.1
-- License: MIT
-- Source: https://github.com/ljharb/es-define-property
-
-### es-errors 1.3.0
-- License: MIT
-- Source: https://github.com/ljharb/es-errors
 
 ### es-module-lexer 2.3.1
 - License: MIT
 - Source: https://github.com/guybedford/es-module-lexer
-
-### es-object-atoms 1.1.2
-- License: MIT
-- Source: https://github.com/ljharb/es-object-atoms
-
-### es-set-tostringtag 2.1.0
-- License: MIT
-- Source: https://github.com/es-shims/es-set-tostringtag
 
 ### esbuild 0.28.1
 - License: MIT
@@ -983,29 +976,9 @@ Total third-party packages: 371
 - License: MIT
 - Source: https://github.com/101arrowz/fflate
 
-### form-data 4.0.6
-- License: MIT
-- Source: https://github.com/form-data/form-data
-
 ### fs-extra 11.4.1
 - License: MIT
 - Source: https://github.com/jprichardson/node-fs-extra
-
-### function-bind 1.1.2
-- License: MIT
-- Source: https://github.com/Raynos/function-bind
-
-### get-intrinsic 1.3.0
-- License: MIT
-- Source: https://github.com/ljharb/get-intrinsic
-
-### get-proto 1.0.1
-- License: MIT
-- Source: https://github.com/ljharb/get-proto
-
-### gopd 1.2.0
-- License: MIT
-- Source: https://github.com/ljharb/gopd
 
 ### graceful-fs 4.2.12
 - License: BlueOak-1.0.0
@@ -1019,21 +992,9 @@ Total third-party packages: 371
 - License: MIT
 - Source: sindresorhus/has-flag
 
-### has-symbols 1.1.0
+### html-encoding-sniffer 6.0.0
 - License: MIT
-- Source: https://github.com/inspect-js/has-symbols
-
-### has-tostringtag 1.0.2
-- License: MIT
-- Source: https://github.com/inspect-js/has-tostringtag
-
-### hasown 2.0.4
-- License: MIT
-- Source: https://github.com/inspect-js/hasOwn
-
-### html-encoding-sniffer 4.0.0
-- License: MIT
-- Source: jsdom/html-encoding-sniffer
+- Source: https://github.com/jsdom/html-encoding-sniffer
 
 ### http-proxy-agent 7.0.2
 - License: MIT
@@ -1042,10 +1003,6 @@ Total third-party packages: 371
 ### https-proxy-agent 7.0.6
 - License: MIT
 - Source: https://github.com/TooTallNate/proxy-agents
-
-### iconv-lite 0.6.3
-- License: MIT
-- Source: https://github.com/ashtuchkin/iconv-lite
 
 ### idb 5.0.6
 - License: ISC
@@ -1091,7 +1048,7 @@ Total third-party packages: 371
 - License: MIT
 - Source: lydell/js-tokens
 
-### jsdom 25.0.1
+### jsdom 27.4.0
 - License: MIT
 - Source: https://github.com/jsdom/jsdom
 
@@ -1131,9 +1088,9 @@ Total third-party packages: 371
 - License: MIT
 - Source: https://github.com/zertosh/loose-envify
 
-### lru-cache 10.4.3
-- License: ISC
-- Source: https://github.com/isaacs/node-lru-cache
+### lru-cache 11.6.6
+- License: BlueOak-1.0.0
+- Source: ssh://git@github.com/isaacs/node-lru-cache
 
 ### lz-string 1.5.0
 - License: MIT
@@ -1143,9 +1100,9 @@ Total third-party packages: 371
 - License: MIT
 - Source: https://github.com/Rich-Harris/magic-string
 
-### math-intrinsics 1.1.0
-- License: MIT
-- Source: https://github.com/es-shims/math-intrinsics
+### mdn-data 2.27.1
+- License: CC0-1.0
+- Source: https://github.com/mdn/data
 
 ### mime-db 1.52.0
 - License: MIT
@@ -1183,10 +1140,6 @@ Total third-party packages: 371
 - License: BSD-3-Clause
 - Source: http://github.com/sinonjs/nise
 
-### nwsapi 2.2.24
-- License: MIT
-- Source: https://github.com/dperini/nwsapi
-
 ### object-assign 4.1.1
 - License: MIT
 - Source: sindresorhus/object-assign
@@ -1199,7 +1152,7 @@ Total third-party packages: 371
 - License: MIT
 - Source: https://github.com/sxzz/obug
 
-### parse5 7.3.0
+### parse5 8.1.1
 - License: MIT
 - Source: https://github.com/inikulin/parse5
 
@@ -1279,25 +1232,17 @@ Total third-party packages: 371
 - License: MIT
 - Source: sindresorhus/redent
 
+### require-from-string 2.0.2
+- License: MIT
+- Source: floatdrop/require-from-string
+
 ### rolldown 1.2.19
 - License: MIT
 - Source: https://github.com/rolldown/rolldown
 
-### rrweb-cssom 0.7.1
-- License: MIT
-- Source: rrweb-io/CSSOM
-
-### rrweb-cssom 0.8.0
-- License: MIT
-- Source: rrweb-io/CSSOM
-
 ### rxjs 7.8.2
 - License: Apache-2.0
 - Source: https://github.com/reactivex/rxjs
-
-### safer-buffer 2.1.2
-- License: MIT
-- Source: https://github.com/ChALkeR/safer-buffer
 
 ### saxes 6.0.0
 - License: ISC
@@ -1387,19 +1332,19 @@ Total third-party packages: 371
 - License: MIT
 - Source: https://github.com/tinylibs/tinyrainbow
 
-### tldts 6.1.86
+### tldts 7.6.10
 - License: MIT
 - Source: ssh://git@github.com/remusao/tldts
 
-### tldts-core 6.1.86
+### tldts-core 7.6.10
 - License: MIT
 - Source: ssh://git@github.com/remusao/tldts
 
-### tough-cookie 5.1.2
+### tough-cookie 6.1.1
 - License: BSD-3-Clause
 - Source: https://github.com/salesforce/tough-cookie
 
-### tr46 5.1.1
+### tr46 6.0.0
 - License: MIT
 - Source: https://github.com/jsdom/tr46
 
@@ -1455,9 +1400,9 @@ Total third-party packages: 371
 - License: MIT
 - Source: jsdom/w3c-xmlserializer
 
-### webidl-conversions 7.0.0
+### webidl-conversions 8.0.1
 - License: BSD-2-Clause
-- Source: jsdom/webidl-conversions
+- Source: https://github.com/jsdom/webidl-conversions
 
 ### weekstart 1.1.0
 - License: MIT
@@ -1467,17 +1412,17 @@ Total third-party packages: 371
 - License: MIT
 - Source: https://github.com/gamtiq/weekstart
 
-### whatwg-encoding 3.1.1
-- License: MIT
-- Source: jsdom/whatwg-encoding
-
 ### whatwg-mimetype 4.0.0
 - License: MIT
 - Source: jsdom/whatwg-mimetype
 
-### whatwg-url 14.2.0
+### whatwg-mimetype 5.0.0
 - License: MIT
-- Source: jsdom/whatwg-url
+- Source: jsdom/whatwg-mimetype
+
+### whatwg-url 15.1.0
+- License: MIT
+- Source: https://github.com/jsdom/whatwg-url
 
 ### why-is-node-running 2.3.0
 - License: MIT

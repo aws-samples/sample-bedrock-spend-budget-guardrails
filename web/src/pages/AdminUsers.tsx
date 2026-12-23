@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Alert from '@cloudscape-design/components/alert';
 import Autosuggest from '@cloudscape-design/components/autosuggest';
 import Button from '@cloudscape-design/components/button';
@@ -58,7 +58,14 @@ export const AdminUsers = ({ config }: { config: BbgConfig }) => {
   const [editing, setEditing] = useState<UserRow | undefined>();
   const { confirm: confirmAction, dialog: confirmDialog } = useConfirm();
 
-  const refresh = async () => {
+  // Refreshes overlap (each user action and the Refresh button start one).
+  // Only the newest may write the table, so a list read before a later change
+  // never replaces the list read after it.
+  const refreshSeq = useRef(0);
+  // Resolves to false when the reload failed (its error is already in the
+  // banner). A superseded reload resolves to true: the newest one reports.
+  const refresh = async (): Promise<boolean> => {
+    const seq = ++refreshSeq.current;
     setLoading(true);
     try {
       const [u, g, ids] = await Promise.all([
@@ -70,6 +77,7 @@ export const AdminUsers = ({ config }: { config: BbgConfig }) => {
         // works in free-form mode.
         api.listIdentities(config).catch(() => ({ items: [] as Array<{ principal: string }> })),
       ]);
+      if (seq !== refreshSeq.current) return true;
       setUsers(u.items);
       setGroups(g.items.map((it) => it.name ?? '').filter(Boolean));
       setIdentities(
@@ -82,10 +90,13 @@ export const AdminUsers = ({ config }: { config: BbgConfig }) => {
           .filter((p, i, arr) => arr.indexOf(p) === i)
           .sort(),
       );
+      return true;
     } catch (err) {
+      if (seq !== refreshSeq.current) return true;
       setBanner({ kind: 'error', text: (err as Error).message });
+      return false;
     } finally {
-      setLoading(false);
+      if (seq === refreshSeq.current) setLoading(false);
     }
   };
 
@@ -98,8 +109,12 @@ export const AdminUsers = ({ config }: { config: BbgConfig }) => {
     setBanner(undefined);
     try {
       await fn();
-      await refresh();
-      setBanner({ kind: 'success', text: `${action} successful.` });
+      if (await refresh()) {
+        // Rows stay clickable while an action is pending, so another action
+        // may have failed in the meantime: keep its error instead of hiding it
+        // behind this action's success.
+        setBanner((b) => (b?.kind === 'error' ? b : { kind: 'success', text: `${action} successful.` }));
+      }
     } catch (err) {
       setBanner({ kind: 'error', text: (err as Error).message });
     }
@@ -259,10 +274,9 @@ export const AdminUsers = ({ config }: { config: BbgConfig }) => {
           groups={groups}
           identities={identities}
           onClose={() => setCreating(false)}
-          onCreated={async () => {
-            setCreating(false);
-            await refresh();
-          }}
+          // The dialog stays open on its confirmation (the generated temporary
+          // password is shown only there) until the admin closes it.
+          onCreated={refresh}
         />
       )}
       {editing && (
@@ -276,6 +290,7 @@ export const AdminUsers = ({ config }: { config: BbgConfig }) => {
             setEditing(undefined);
             await refresh();
           }}
+          onAttributesSaved={refresh}
         />
       )}
       {confirmDialog}
@@ -294,7 +309,7 @@ const CreateUserModal = ({
   groups: string[];
   identities: string[];
   onClose: () => void;
-  onCreated: () => Promise<void>;
+  onCreated: () => Promise<unknown>;
 }) => {
   const [email, setEmail] = useState('');
   const [givenName, setGivenName] = useState('');
@@ -336,6 +351,7 @@ const CreateUserModal = ({
         sendInvite,
       });
       setCreatedInfo({ username: r.username, temporaryPassword: r.temporaryPassword });
+      setSubmitting(false);
       await onCreated();
     } catch (e) {
       setErr((e as Error).message);
@@ -346,7 +362,11 @@ const CreateUserModal = ({
   return (
     <Modal
       visible
-      onDismiss={onClose}
+      // Like the disabled Cancel button, Esc, the X and the overlay cannot
+      // close the dialog while the create is pending.
+      onDismiss={() => {
+        if (!submitting) onClose();
+      }}
       header="Create user"
       footer={
         <SpaceBetween size="xs" direction="horizontal">
@@ -456,6 +476,7 @@ const EditUserModal = ({
   user,
   onClose,
   onSaved,
+  onAttributesSaved,
 }: {
   config: BbgConfig;
   groups: string[];
@@ -463,6 +484,7 @@ const EditUserModal = ({
   user: UserRow;
   onClose: () => void;
   onSaved: () => Promise<void>;
+  onAttributesSaved: () => Promise<unknown>;
 }) => {
   const [displayName, setDisplayName] = useState(user.attributes.name ?? '');
   const [givenName, setGivenName] = useState(user.attributes.given_name ?? '');
@@ -505,20 +527,32 @@ const EditUserModal = ({
   const submit = async () => {
     setSubmitting(true);
     setErr(undefined);
+    let attributesSaved = false;
     try {
-      await api.updateAdminUser(config, user.username, {
-        name: displayName,
-        givenName,
-        familyName,
-        email: email !== user.attributes.email ? email : undefined,
-        team,
+      // Send only the attributes the admin changed in this form, so saving a
+      // form opened on an older copy of the user doesn't write those older
+      // values back over newer stored ones.
+      const changed = <T,>(value: T, initial: T) => (value !== initial ? value : undefined);
+      const attributes = {
+        name: changed(displayName, user.attributes.name ?? ''),
+        givenName: changed(givenName, user.attributes.given_name ?? ''),
+        familyName: changed(familyName, user.attributes.family_name ?? ''),
+        email: changed(email, user.attributes.email ?? ''),
+        team: changed(team, user.attributes['custom:team'] ?? ''),
         // Canonicalize assumed-role → role so the meter's RunningSpend
         // writes (which always use the base role) match.
-        iamPrincipal: iamPrincipal ? canonicalizeIamArn(iamPrincipal) : '',
-        notifyThresholdFloor: Number(notifyFloor),
-        notifyEnforcement: notifyEnforce,
-        notifyAdminWatch: notifyAdminAll,
-      });
+        iamPrincipal:
+          iamPrincipal !== (user.attributes['custom:iam_principal'] ?? '')
+            ? (iamPrincipal ? canonicalizeIamArn(iamPrincipal) : '')
+            : undefined,
+        notifyThresholdFloor: changed(Number(notifyFloor), Number(initialFloor)),
+        notifyEnforcement: changed(notifyEnforce, parseNotify('custom:notify_enforcement')),
+        notifyAdminWatch: changed(notifyAdminAll, parseOptIn('custom:notify_admin_watch')),
+      };
+      if (Object.values(attributes).some((v) => v !== undefined)) {
+        await api.updateAdminUser(config, user.username, attributes);
+        attributesSaved = true;
+      }
       await api.setAdminUserGroups(
         config,
         user.username,
@@ -528,13 +562,20 @@ const EditUserModal = ({
     } catch (e) {
       setErr((e as Error).message);
       setSubmitting(false);
+      // The server already holds the new attributes: reload the list so the
+      // next edit of this user starts from them, not from the old row.
+      if (attributesSaved) void onAttributesSaved();
     }
   };
 
   return (
     <Modal
       visible
-      onDismiss={onClose}
+      // Like the disabled Cancel button, Esc, the X and the overlay cannot
+      // close the dialog while a save is pending.
+      onDismiss={() => {
+        if (!submitting) onClose();
+      }}
       header={`Edit ${user.username}`}
       footer={
         <SpaceBetween size="xs" direction="horizontal">

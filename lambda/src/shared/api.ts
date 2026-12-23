@@ -34,14 +34,16 @@ const claims = (event: APIGatewayProxyEventV2WithJWTAuthorizer) =>
  * (`[Admins Users]`). Cognito group names may contain commas but never
  * whitespace, so the array and bracketed forms name each group exactly
  * (`exact`), and the bracketed form splits on whitespace only. In the comma
- * form a comma-named group cannot be told apart from two groups.
+ * form a comma-named group cannot be told apart from two groups, and a lone
+ * bracketed name (`[X]`) cannot be told apart from one group named `[X]`.
  */
 const groupsClaim = (raw: unknown): { groups: string[]; exact: boolean } => {
   if (Array.isArray(raw)) return { groups: raw.filter((g): g is string => typeof g === 'string'), exact: true };
   if (typeof raw !== 'string') return { groups: [], exact: true };
   const bracketed = /^\[(.*)\]$/.exec(raw);
   const parts = bracketed ? bracketed[1].split(/\s+/) : raw.split(/[\s,]+/);
-  return { groups: parts.map((g) => g.trim()).filter(Boolean), exact: Boolean(bracketed) || !raw.includes(',') };
+  const groups = parts.map((g) => g.trim()).filter(Boolean);
+  return { groups, exact: bracketed ? groups.length > 1 : !raw.includes(',') };
 };
 
 export const requireAdmin = (event: APIGatewayProxyEventV2WithJWTAuthorizer): boolean => {
@@ -85,6 +87,10 @@ export const callerScope = (event: APIGatewayProxyEventV2WithJWTAuthorizer): Cal
       const parsed = JSON.parse(raw) as unknown;
       if (Array.isArray(parsed)) return scopeFromList(parsed);
     } catch {
+      // Not JSON: the authorizer's bracketed array form (`[* 012345678901]`,
+      // see groupsClaim) is the same scope and must not fall back either.
+      const bracketed = /^\[(.*)\]$/.exec(raw);
+      if (bracketed) return scopeFromList(bracketed[1].split(/\s+/).filter(Boolean));
       /* fall through to legacy compat below */
     }
   }
@@ -92,9 +98,10 @@ export const callerScope = (event: APIGatewayProxyEventV2WithJWTAuthorizer): Cal
   // won't have bbg:scope. Read directly from cognito:groups so they
   // keep working until their next token refresh.
   const { groups: list, exact } = groupsClaim(c['cognito:groups']);
-  // Wildcard only from a form that names the group exactly: in the comma form
-  // 'Team,BBG-Admin-Wildcard' could be one group.
-  if (exact && list.includes(`${ACCOUNT_GROUP_PREFIX}Wildcard`)) {
+  // Scope only from a form that names the groups exactly: in the comma form
+  // 'Team,BBG-Admin-Wildcard' or 'Team,BBG-Admin-<acct>' could be one group.
+  if (!exact) return { accounts: [], isWildcard: false };
+  if (list.includes(`${ACCOUNT_GROUP_PREFIX}Wildcard`)) {
     return { accounts: ['*'], isWildcard: true };
   }
   const accounts = list

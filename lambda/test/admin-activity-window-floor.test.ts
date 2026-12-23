@@ -92,7 +92,14 @@ describe('GET /admin/activity query cap reached one day above the window floor',
     expect(queriedBuckets()).toHaveLength(30);
     expect(new Set(queriedBuckets())).toEqual(new Set([floor]));
     expect(page.cursor).toBeDefined();
-    expect(decodeCursor(page.cursor as string)).toEqual({ b: floor, sk: lek.sk, p: lek.principal, f: floor, d: 1 });
+    expect(decodeCursor(page.cursor as string)).toEqual({
+      b: floor,
+      sk: lek.sk,
+      p: lek.principal,
+      f: floor,
+      d: 1,
+      t: 'enforcement.released',
+    });
 
     // The next page resumes inside the floor day and ends once it drains.
     ddbSendMock.mockReset();

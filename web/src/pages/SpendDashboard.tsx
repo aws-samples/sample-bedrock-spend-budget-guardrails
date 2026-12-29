@@ -97,8 +97,9 @@ const usd = (v: number): string => `$${v.toFixed(4)}`;
  * "(unknown)" here.
  */
 const accountFor = (principal: string): string => {
-  const m = /arn:aws:(?:iam|sts)::(\d+):/.exec(principal);
-  return m ? m[1] : '(unknown)';
+  // `principal#unattributed#<account>#...`: a gateway request with no caller.
+  const m = /arn:aws:(?:iam|sts)::(\d+):|^principal#unattributed#(\d{12})#/.exec(principal);
+  return m ? m[1] ?? m[2] : '(unknown)';
 };
 
 interface PerModel {
@@ -700,7 +701,7 @@ export const SpendDashboard = ({ config }: { config: BbgConfig }) => {
             {
               id: 'target',
               header: 'Target',
-              cell: (r) => <ModelCell target={r.target ?? r.sk} />,
+              cell: (r) => <ModelCell target={r.target ?? r.sk} gatewayAliases={r.gatewayAliases} />,
             },
             { id: 'spend', header: 'Spend', cell: (r) => usd(r.spendUsd) },
             { id: 'tokens', header: 'Tokens (in / out)', cell: (r) => `${r.inputTokens.toLocaleString()} / ${r.outputTokens.toLocaleString()}` },

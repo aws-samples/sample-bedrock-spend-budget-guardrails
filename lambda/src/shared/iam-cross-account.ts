@@ -149,8 +149,11 @@ export const accountFromPrincipal = (principal: string): string | undefined => {
   // Anchored: only a bare ARN or a `principal#<arn>` key carries an account.
   // An ARN-looking substring inside a non-ARN key (e.g. a session-tag value)
   // must not attribute it to that account.
-  const match = /^(?:principal#)?arn:aws:(?:iam|sts)::(\d+):/.exec(principal);
-  return match ? match[1] : undefined;
+  // `principal#unattributed#<account>#...` is the meter's key for a gateway
+  // request with no caller (see unattributedPrincipal): the account comes
+  // from the invocation log itself.
+  const match = /^(?:principal#)?(?:arn:aws:(?:iam|sts)::(\d+):|unattributed#(\d{12})#)/.exec(principal);
+  return match ? match[1] ?? match[2] : undefined;
 };
 
 /** Pull the AWS account ID out of a customer-managed IAM policy ARN. */

@@ -48,6 +48,11 @@ export interface SpendRow {
    */
   identityLens?: 'sso-user' | 'source-identity';
   issuerPrincipal?: string;
+  /**
+   * Amazon Bedrock gateway aliases callers named that the meter resolved to
+   * this row's model (e.g. `my-chatbot` for Claude Haiku 4.5).
+   */
+  gatewayAliases?: string[];
 }
 
 export interface SpendResponse {

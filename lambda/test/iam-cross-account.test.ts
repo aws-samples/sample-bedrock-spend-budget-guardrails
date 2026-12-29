@@ -62,6 +62,14 @@ describe('accountFromPrincipal', () => {
     expect(scopeAllows({ accounts: ['444455556666'], isWildcard: false }, fedAcct)).toBe(true);
     expect(scopeAllows(homeScoped, fedAcct)).toBe(false);
   });
+
+  it('reads the account of the meter\'s unknown-caller gateway key, and nothing looser', () => {
+    expect(accountFromPrincipal('principal#unattributed#111122223333#gateway/gw_abc')).toBe('111122223333');
+    expect(accountFromPrincipal('principal#unattributed#111122223333#gateway/unknown')).toBe('111122223333');
+    // Not anchored at the key start, or not 12 digits: no account.
+    expect(accountFromPrincipal('principal#sessionTag/x=unattributed#111122223333#gateway/a')).toBeUndefined();
+    expect(accountFromPrincipal('principal#unattributed#1111#gateway/gw_abc')).toBeUndefined();
+  });
 });
 
 describe('accountFromPolicyArn', () => {

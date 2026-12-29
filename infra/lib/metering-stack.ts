@@ -332,6 +332,16 @@ export class MeteringStack extends cdk.Stack {
         resources: [`arn:aws:iam::${this.account}:role/*`],
       }),
     );
+    // A request sent through an Amazon Bedrock gateway (preview) logs the
+    // gateway's model alias as its modelId; the meter reads the gateways'
+    // active policies to map the alias to the model it stands for. Read-only.
+    // The preview documents no resource-level ARNs for these, so "*".
+    this.meter.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["bedrock:ListGateways", "bedrock:GetGatewayPolicyVersion"],
+        resources: ["*"],
+      }),
+    );
 
     data.identityCache.grantReadWriteData(this.identityCache);
     data.pendingMeter.grantReadWriteData(this.identityCache);

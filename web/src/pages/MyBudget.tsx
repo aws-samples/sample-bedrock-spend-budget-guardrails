@@ -405,7 +405,7 @@ const SpendView = ({ config }: { config: BbgConfig }) => {
             {
               id: 'target',
               header: 'Target',
-              cell: (r) => <ModelCell target={r.target ?? r.sk} />,
+              cell: (r) => <ModelCell target={r.target ?? r.sk} gatewayAliases={r.gatewayAliases} />,
             },
             { id: 'spend', header: 'Spend', cell: (r) => usd(r.spendUsd) },
             {

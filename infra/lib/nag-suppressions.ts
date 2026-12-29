@@ -22,7 +22,7 @@ const SHARED_SUPPRESSIONS: Array<{ id: string; reason: string }> = [
   {
     id: 'AwsSolutions-IAM5',
     reason:
-      'Wildcard IAM permissions appear on (a) CDK-generated framework helper roles (BucketDeployment, S3AutoDeleteObjects, log-retention provider) where the wildcard is over the helper-managed object set, (b) cross-region replication buckets generated for cross-region cert references, and (c) bedrock:ListInferenceProfiles / pricing:GetProducts where AWS does not expose resource-level ARNs. We have manually reviewed every wildcard in our own code and either narrowed to a specific resource pattern (e.g. iam:PolicyARN ArnEquals condition on bbg-deny-*) or left the wildcard intentional with this suppression.',
+      'Wildcard IAM permissions appear on (a) CDK-generated framework helper roles (BucketDeployment, S3AutoDeleteObjects, log-retention provider) where the wildcard is over the helper-managed object set, (b) cross-region replication buckets generated for cross-region cert references, and (c) bedrock:ListInferenceProfiles / pricing:GetProducts / the meter read-only bedrock:ListGateways and bedrock:GetGatewayPolicyVersion where AWS does not expose resource-level ARNs. We have manually reviewed every wildcard in our own code and either narrowed to a specific resource pattern (e.g. iam:PolicyARN ArnEquals condition on bbg-deny-*) or left the wildcard intentional with this suppression.',
   },
   {
     id: 'AwsSolutions-L1',

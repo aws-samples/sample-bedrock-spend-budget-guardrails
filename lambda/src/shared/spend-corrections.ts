@@ -1,6 +1,8 @@
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import type { DimensionKind } from './pricing.js';
 import { createHash } from 'node:crypto';
+import { isBedrockModelId } from './gateway-aliases.js';
+import { dedupKey, primaryDedupKey } from './dedup-keys.js';
 
 export interface SpendCorrection {
   id: string;
@@ -19,8 +21,16 @@ export interface SpendCorrection {
     alreadyProcessed: boolean;
     unpricedDelta?: number;
     ttl?: number;
+    /** Bedrock gateway aliases to add to the row's `gatewayAliases` set. */
+    gatewayAliases?: string[];
   }>;
-  /** Move a legacy zero-dollar ARN target atomically with the canonical update. */
+  /**
+   * Move a zero-dollar source row atomically with the canonical update: a
+   * legacy foundation-model ARN target, or a Bedrock gateway alias target
+   * (`model#<alias>`) booked before the meter resolved aliases. An alias row
+   * carries no `processedRequestIds` (the meter removed that set), so its
+   * `requestIds` is empty and the row must have none.
+   */
   deleteSource?: {
     principal: string;
     sk: string;
@@ -28,6 +38,12 @@ export interface SpendCorrection {
     unpricedInvocations: number;
     requestIds: string[];
   };
+  /**
+   * PendingMeter payloads this correction books (requests the meter parked
+   * and never joined). Removed in the same transaction, each only if it is
+   * still there and was not booked already (`primaryCommitted` unset).
+   */
+  deletePending?: string[];
   /** Primary-model ledger deltas only; profile/lens rows must not duplicate USD. */
   ledger: Array<Record<string, unknown>>;
 }
@@ -35,7 +51,22 @@ export interface SpendCorrection {
 export const correctionIdFor = (c: Omit<SpendCorrection, 'id'>): string =>
   createHash('sha256').update(JSON.stringify({
     effectiveAt: c.effectiveAt, changes: c.changes, deleteSource: c.deleteSource, ledger: c.ledger,
+    ...(c.deletePending ? { deletePending: c.deletePending } : {}),
   })).digest('hex').slice(0, 32);
+
+/**
+ * The MeterDedup markers the meter would have written for every request a
+ * correction adds to a row (`alreadyProcessed: false`): the row marker and,
+ * for a primary (non-lens) row, the target marker. With them in place a replay of
+ * a moved or newly booked request, for example a metering-DLQ redrive, finds
+ * its marker and is not counted again.
+ */
+export const replayMarkerIds = (correction: SpendCorrection): string[] =>
+  correction.changes.flatMap((c) => (c.alreadyProcessed ? [] : c.requestIds.flatMap((rid) => [
+    dedupKey(c.principal, c.sk, rid),
+    // Identity-lens rows get the row marker only, as in the meter.
+    ...(/^principal#(sso-user|sourceIdentity)#/.test(c.principal) ? [] : [primaryDedupKey(c.target, rid)]),
+  ])));
 
 export const correctionTransaction = (
   table: string, correction: SpendCorrection,
@@ -99,6 +130,10 @@ export const correctionTransaction = (
         }
       }
       increment(`region_${c.region.replace(/-/g, '_')}`, c.spendUsd);
+      if (c.gatewayAliases?.length) {
+        values[':aliases'] = new Set(c.gatewayAliases);
+        add.push('gatewayAliases :aliases');
+      }
       if (c.ttl !== undefined) {
         names['#ttl'] = 'ttl';
         values[':ttl'] = c.ttl;
@@ -116,19 +151,39 @@ export const correctionTransaction = (
     });
   if (correction.deleteSource) {
     const s = correction.deleteSource;
-    if (!s.sk.includes('#target#model#arn:aws:bedrock:') || !s.sk.includes(':foundation-model/')) {
-      throw new Error('Only legacy foundation-model ARN source rows may be removed');
+    const legacyArn = s.sk.includes('#target#model#arn:aws:bedrock:') && s.sk.includes(':foundation-model/');
+    const sourceModel = s.sk.split('#target#model#')[1] ?? '';
+    const gatewayAlias = !legacyArn && sourceModel !== '' && !isBedrockModelId(sourceModel);
+    if (!legacyArn && !gatewayAlias) {
+      throw new Error('Only legacy foundation-model ARN or gateway alias source rows may be removed');
     }
+    if (gatewayAlias && s.requestIds.length > 0) {
+      throw new Error('A gateway alias source row carries no request-ID set');
+    }
+    const values: Record<string, unknown> = {
+      ':zero': 0, ':count': s.unpricedInvocations, ':time': s.lastUpdated,
+    };
+    if (legacyArn) values[':requests'] = new Set(s.requestIds);
     transactItems.push({
       Delete: {
         TableName: table, Key: { principal: s.principal, sk: s.sk },
-        ConditionExpression: 'spendUsd = :zero AND unpricedInvocations = :count AND lastUpdated = :time AND processedRequestIds = :requests',
-        ExpressionAttributeValues: {
-          ':zero': 0, ':count': s.unpricedInvocations, ':time': s.lastUpdated,
-          ':requests': new Set(s.requestIds),
-        },
+        ConditionExpression: 'spendUsd = :zero AND unpricedInvocations = :count AND lastUpdated = :time AND '
+          + (legacyArn ? 'processedRequestIds = :requests' : 'attribute_not_exists(processedRequestIds)'),
+        ExpressionAttributeValues: values,
       },
     });
   }
+  if (correction.deletePending?.length) {
+    const pendingTable = table.replace(/-bbg-running-spend$/, '-bbg-pending-meter');
+    for (const requestId of correction.deletePending) {
+      transactItems.push({
+        Delete: {
+          TableName: pendingTable, Key: { requestId },
+          ConditionExpression: 'attribute_exists(requestId) AND attribute_not_exists(primaryCommitted)',
+        },
+      });
+    }
+  }
+  if (transactItems.length > 100) throw new Error('A correction must fit one 100-item transaction');
   return { TransactItems: transactItems };
 };

@@ -10,9 +10,12 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, GetCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, GetCommand, PutCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { correctionTransaction, type SpendCorrection } from '../lambda/src/shared/spend-corrections.js';
+import { correctionTransaction, replayMarkerIds, type SpendCorrection } from '../lambda/src/shared/spend-corrections.js';
+
+/** Matches the meter's DEDUP_TTL_SECONDS: past the metering DLQ's 14-day retention. */
+const MARKER_TTL_SECONDS = 35 * 24 * 60 * 60;
 
 interface Plan {
   accountId: string;
@@ -34,6 +37,7 @@ const main = async (): Promise<void> => {
     throw new Error('Invalid account, stage, ledger bucket, or pricing basis');
   }
   const table = `${plan.stage}-bbg-running-spend`;
+  const dedupTable = `${plan.stage}-bbg-meter-dedup`;
   const ids = new Set<string>();
   for (const c of plan.corrections) {
     if (ids.has(c.id)) throw new Error('Duplicate correction ID');
@@ -79,6 +83,21 @@ const main = async (): Promise<void> => {
     }));
     if (marked.some(Boolean) && !marked.every(Boolean)) throw new Error(`Partial correction ${c.id}; investigate`);
     if (!marked.every(Boolean)) await ddb.send(new TransactWriteCommand(correctionTransaction(table, c)));
+    // Replay guard: the same MeterDedup markers the meter writes, so a later
+    // replay of a moved or newly booked request is not counted again. Written
+    // after the money and on every run (also for an already applied
+    // correction), so a rerun of the plan repairs a missing marker.
+    for (const id of replayMarkerIds(c)) {
+      try {
+        await ddb.send(new PutCommand({
+          TableName: dedupTable,
+          Item: { id, ttl: Math.floor(Date.now() / 1000) + MARKER_TTL_SECONDS },
+          ConditionExpression: 'attribute_not_exists(id)',
+        }));
+      } catch (e) {
+        if ((e as { name?: string }).name !== 'ConditionalCheckFailedException') throw e;
+      }
+    }
     // The stream writer skips this correction only. Emit exact per-request
     // effective times, including when one ARN migration combines several days.
     const now = new Date();

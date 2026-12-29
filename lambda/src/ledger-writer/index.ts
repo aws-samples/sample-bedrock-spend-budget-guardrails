@@ -72,8 +72,8 @@ const regionForDelta = (next: SpendRow, prev: OldImage | undefined): string => {
  * spend-by-account report.
  */
 const accountForDisplay = (principal: string): string => {
-  const m = /arn:aws:(?:iam|sts)::(\d+):/.exec(principal);
-  return m ? m[1] : '(unknown)';
+  const m = /arn:aws:(?:iam|sts)::(\d+):|^principal#unattributed#(\d{12})#/.exec(principal);
+  return m ? m[1] ?? m[2] : '(unknown)';
 };
 
 const delta = (next: SpendRow, prev: OldImage | undefined): SpendRow => ({

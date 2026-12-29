@@ -40,6 +40,18 @@ export const parsePrincipal = (principal: string): ParsedPrincipal => {
     return { display: value, full: stripped, type: 'Federated' };
   }
 
+  // The meter's key for a Bedrock gateway request whose caller is not known:
+  // the gateway authorized it with a token, so no AWS identity was logged.
+  const unattributed = /^unattributed#(\d{12})#gateway\/(.+)$/.exec(stripped);
+  if (unattributed) {
+    const gateway = unattributed[2] === 'unknown' ? 'a Bedrock gateway' : `gateway ${unattributed[2]}`;
+    return {
+      display: `unknown caller (via ${gateway})`,
+      full: `Spend through ${gateway} in account ${unattributed[1]}. The gateway authorized the caller with a token, so Bedrock logged no AWS identity.`,
+      type: 'Unknown',
+    };
+  }
+
   if (stripped.startsWith('sessionTag/')) {
     const value = stripped.replace(/^sessionTag\/[^=]+=/, '');
     return { display: value, full: stripped, type: 'Federated' };

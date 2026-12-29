@@ -64,6 +64,8 @@ interface SpendRow {
   /** set on identity-lens rows (per-identity view of a role's spend). */
   identityLens?: 'sso-user' | 'source-identity';
   issuerPrincipal?: string;
+  /** Bedrock gateway aliases callers named for this row's model (string set). */
+  gatewayAliases?: Set<string>;
   // Flat per-dimension attributes (multi-dim pricing): `usage_<kind>`
   // and `cost_<kind>`. We re-aggregate into maps for the API response.
   [key: string]: unknown;
@@ -127,6 +129,9 @@ const flatten = (items: SpendRow[]) =>
     // them in the per-row table with a badge.
     identityLens: it.identityLens,
     issuerPrincipal: it.issuerPrincipal,
+    // The Bedrock gateway aliases that resolved to this row's model, so the
+    // SPA can show "Claude Haiku 4.5 (via my-chatbot)".
+    gatewayAliases: it.gatewayAliases instanceof Set ? [...it.gatewayAliases].sort() : undefined,
   }));
 
 export const handler = async (

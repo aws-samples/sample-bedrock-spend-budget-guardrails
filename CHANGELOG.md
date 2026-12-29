@@ -8,6 +8,18 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-28
+
+A minor release, by the definitions at the top of this file: requests sent through an Amazon Bedrock gateway (preview) are now metered and priced under the model they reach, with two new meter metrics (`MeterGatewayAliasReadFailed`, `MeterGatewayCallerUnknown`) and a new `gatewayAliases` field on `/admin/spend` and `/me/spend` rows. The meter role gains two read-only Bedrock permissions, which the deploy adds. No `bbg:*` key, key schema, route or metric is renamed or removed, and no install needs operator action to upgrade. Gateway spend, booked at $0 before, now counts toward budgets.
+
+### Fixed
+
+- Requests sent through an Amazon Bedrock gateway (preview) are now metered under the model that served them. Such a request logs the gateway's model alias (for example `my-chatbot`) as its model ID; BBG used to book it under that alias, could not price it, and listed the alias as a model. The meter now reads the gateways' active policies in the account (`bedrock:ListGateways`, `bedrock:GetGatewayPolicyVersion`, read-only) and prices the request at the aliased model's rate. The console shows such rows as the model with the alias, e.g. "Claude Haiku 4.5 (via my-chatbot)". Gateway requests were previously booked at $0, so their spend now counts toward budgets.
+- Requests through an Amazon Bedrock gateway that authorizes callers with a token (`CUSTOM_JWT`) are now booked. Their invocation log names no caller and no CloudTrail event follows, so the meter used to park them in PendingMeter until they expired, and their spend never counted. They are now booked at once under `principal#unattributed#<account>#gateway/<gateway id>`, shown as "unknown caller (via gateway <id>)", at the model the alias stands for. A request that names a model and no caller is still parked for the CloudTrail join. New metric `MeterGatewayCallerUnknown`.
+- Historical repair: the runner now writes, for every request it books or moves, the MeterDedup markers the meter would have written, so a later metering-DLQ redrive of that request is not counted again. Rerunning an already applied plan adds any missing markers. A plan can also book parked PendingMeter payloads (`deletePending`).
+- Historical repair (`scripts/apply-spend-repairs.ts`): a plan can now move a zero-dollar gateway alias row to the model that served it, the same way as a legacy foundation-model ARN row. See `docs/pricing-accuracy.md`.
+- Web: spend booked under a gateway alias before this release, or under an alias no gateway in the account defines, is shown with a "gateway alias" badge and "(model not recorded)" instead of as a model. Its spend and token totals are unchanged.
+
 ## [2.5.0] - 2026-12-23
 
 A minor release, by the definitions at the top of this file: `bbg:createManagementEventsTrail` gains a per-stage form, the management-events trail's log bucket is now kept, and there are security and correctness fixes for admin scope, the activity and identities API, cross-account IAM and the web app. No `bbg:*` key, key schema, route or metric is renamed or removed. An install that turns off a non-prod stage's trail should follow the two-deploy order under Changed.
@@ -457,7 +469,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.6.0...HEAD
+[2.6.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.6.0
 [2.5.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.5.0
 [2.4.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.4.0
 [2.3.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.3.0

@@ -40,7 +40,7 @@ For historical data, prepare a reviewed JSON plan using the `SpendCorrection` sc
 
 1. Establish the original missing amount from invocation metadata and ledger evidence. Do not infer that a model was free because its CUR rows are absent.
 2. Include matching profile and identity-lens accumulators in the same correction, but include only primary model dollars in the ledger.
-3. For existing usage, change dollars and outstanding unpriced counts without adding tokens again. A legacy zero-dollar ARN row can be moved atomically to its canonical target with an exact source-state condition.
+3. For existing usage, change dollars and outstanding unpriced counts without adding tokens again. A legacy zero-dollar ARN row can be moved atomically to its canonical target with an exact source-state condition. So can a zero-dollar Amazon Bedrock gateway alias row (`model#<alias>`, booked before the meter resolved aliases): take each request's model from the gateway's own request records (`bedrock.model.served`), move the usage to `model#<model>` with `gatewayAliases: [<alias>]`, and give the alias row `requestIds: []`. Emit, per request, a ledger row for the model and a negating usage row (`unpricedInvocations: -1`) for the alias, because the ledger writer ignores the deleted row. A gateway request that the meter parked with no caller (a token-authorized gateway, before the meter booked those at once) can be booked the same way: put it under `principal#unattributed#<account>#gateway/<gateway id>` and list its request ID in `deletePending`, which removes the PendingMeter row in the same transaction. The runner writes each added request's MeterDedup markers, so a redrive of the request is not counted again.
 4. Review the dry-run summary:
 
    ```bash

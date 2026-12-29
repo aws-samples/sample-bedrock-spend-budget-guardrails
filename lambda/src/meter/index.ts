@@ -38,6 +38,9 @@ import {
 } from '../shared/rate-limits.js';
 import { getConfiguredMemoryMb, recordSelfCost } from '../shared/self-cost.js';
 import { videoBillingOf, type VideoBilling } from '../shared/video-billing.js';
+import {
+  callerlessGatewayFor, isBedrockModelId, resolveGatewayAlias, unattributedPrincipal,
+} from '../shared/gateway-aliases.js';
 
 const RUNNING_SPEND_TABLE = process.env.RUNNING_SPEND_TABLE!;
 const IDENTITY_CACHE_TABLE = process.env.IDENTITY_CACHE_TABLE!;
@@ -67,24 +70,8 @@ const LEGACY_REQUEST_ID_SETS = ['processedRequestIds', 'unpricedRequestIds'];
 
 type SpendUpdate = NonNullable<NonNullable<TransactWriteCommandInput['TransactItems']>[number]['Update']>;
 
-/** One marker per spend row and request, so profile and lens rows dedupe independently. */
-export const dedupKey = (rowPrincipal: string, sk: string, requestId: string): string =>
-  `${rowPrincipal}|${sk}|${requestId}`;
-
-/**
- * Second marker for a primary (role-keyed) row, without the principal or the
- * period. One request belongs to one caller, so a primary row for the same
- * target and request under any other principal key is a replay: the log-ARN
- * key and the CloudTrail key can differ (a role path the meter could not
- * read), and this keeps a replay under the other key from counting the
- * request twice. The period is left out because it follows the row
- * principal's budget window, which can differ between the two keys.
- * shortcut: a request metered before this marker existed has only its row
- * marker, so a cross-key replay of it during the upgrade still counts once
- * more; redelivery windows are hours.
- */
-export const primaryDedupKey = (target: string, requestId: string): string =>
-  `primary|${target}|${requestId}`;
+export { dedupKey, primaryDedupKey } from '../shared/dedup-keys.js';
+import { dedupKey, primaryDedupKey } from '../shared/dedup-keys.js';
 
 /**
  * Marker for a request's rate-bucket ADD, committed with it so a replay
@@ -332,6 +319,7 @@ export interface BedrockInvocationLog {
   errorCode?: string;
   schemaType?: string;
   timestamp?: string;
+  accountId?: string;
   region?: string;
   inferenceRegion?: string;
   requestId?: string;
@@ -386,6 +374,8 @@ interface MeterPayload {
   requestId: string;
   modelId: string;
   inferenceProfileArn?: string;
+  /** The Bedrock gateway alias the caller named, when `modelId` was resolved from one. */
+  gatewayAlias?: string;
   usage: UsageCounts;
   region: string;
   eventTime: string;
@@ -572,6 +562,12 @@ const upsertSpend = async (
   if (!priced && Object.keys(dimensionsUsage).length > 0) {
     exprValues[':one'] = 1;
     addClauses.push('unpricedInvocations :one');
+  }
+  // Gateway aliases callers used for this model (a string set), so the
+  // console can show "Claude Haiku 4.5 (via my-chatbot)".
+  if (payload.gatewayAlias) {
+    exprValues[':gwAlias'] = new Set([payload.gatewayAlias]);
+    addClauses.push('gatewayAliases :gwAlias');
   }
 
   // per-region attribution. payload.region is the source region
@@ -1003,15 +999,31 @@ const processInvocation = async (log: BedrockInvocationLog): Promise<void> => {
     return;
   }
 
-  const { modelId, inferenceProfileArn } = canonicalizeModelId(
-    log.modelId,
-    log.inferenceProfileArn,
-  );
+  const canonical = canonicalizeModelId(log.modelId, log.inferenceProfileArn);
+  const { inferenceProfileArn } = canonical;
+  let { modelId } = canonical;
+  // A request sent through an Amazon Bedrock gateway logs the gateway's alias
+  // (e.g. `my-chatbot`) as its modelId. Price and key it by the model the
+  // alias stands for, and keep the alias on the row. An alias no gateway here
+  // defines stays the key, unpriced, as before.
+  // shortcut: reads gateways in this account only; a member account's alias
+  // stays unresolved until bbg-meter-reader can read that account's gateways.
+  let gatewayAlias: string | undefined;
+  const homeLog = !log.accountId || !HOME_ACCOUNT_ID || log.accountId === HOME_ACCOUNT_ID;
+  const namedAlias = isBedrockModelId(modelId) ? undefined : modelId;
+  if (namedAlias && homeLog) {
+    const served = await resolveGatewayAlias(modelId, log.region ?? 'us-west-2');
+    if (served) {
+      gatewayAlias = modelId;
+      modelId = served;
+    }
+  }
 
   const payload: MeterPayload = {
     requestId: log.requestId,
     modelId,
     inferenceProfileArn,
+    ...(gatewayAlias ? { gatewayAlias } : {}),
     usage: extractUsage(log),
     serviceTier: log.serviceTier,
     videoBilling: videoBillingOf(log),
@@ -1054,6 +1066,24 @@ const processInvocation = async (log: BedrockInvocationLog): Promise<void> => {
     await parkUntilJoined({ ...payload, primaryCommitted: true });
     if (rateError) throw rateError;
     return;
+  }
+
+  // A gateway that authorizes callers with a token (CUSTOM_JWT) logs the
+  // request with no caller, and no CloudTrail event follows, so a parked
+  // payload would never be joined and its spend would never count. Book it
+  // at once under an "unknown caller" key for the account and the gateway.
+  if (namedAlias) {
+    const accountId = log.accountId ?? HOME_ACCOUNT_ID;
+    if (accountId) {
+      const gatewayId = homeLog ? await callerlessGatewayFor(namedAlias, payload.region) : undefined;
+      metrics.addMetric('MeterGatewayCallerUnknown', MetricUnit.Count, 1);
+      const rateError = await commitJoinedSpend(
+        { principal: unattributedPrincipal(accountId, gatewayId) },
+        payload,
+      );
+      if (rateError) throw rateError;
+      return;
+    }
   }
 
   await parkUntilJoined(payload);

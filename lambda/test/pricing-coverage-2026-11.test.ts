@@ -4,7 +4,9 @@
  * tier. Rates are from the AWS model cards cited in published-pricing.ts.
  */
 import { describe, expect, it } from 'vitest';
-import { contextBoundaryFor, publishedPricingFor } from '../src/pricing-refresher/published-pricing.js';
+import {
+  contextBoundaryFor, IMAGE_GENERATION_PRICES, publishedPricingFor,
+} from '../src/pricing-refresher/published-pricing.js';
 import { computeCost } from '../src/shared/pricing.js';
 import { routingModeOf, stripCrisPrefix } from '../src/shared/arn.js';
 import { canonicalizeModelId, extractUsage, type BedrockInvocationLog } from '../src/meter/index.js';
@@ -20,7 +22,7 @@ describe('November model coverage', () => {
   ])('prices %s at the card rates, including long context', (model, geo, global, long) => {
     const row = publishedPricingFor(String(model));
     expect(row?.sourceUrl).toMatch(/model-card-openai-gpt-6-[12]-(astra|sol|terra)\.html$/);
-    expect(row?.verifiedAt).toBe('2026-11-28T00:00:00.000Z');
+    expect(row?.verifiedAt).toBe('2026-12-31T00:00:00.000Z');
     expect(computeCost(row, 'us-west-2', usage, 0, 'us').spendUsd).toBeCloseTo(Number(geo), 8);
     expect(computeCost(row, 'us-west-2', usage, 0, 'global').spendUsd).toBeCloseTo(Number(global), 8);
     expect(computeCost(row, 'us-west-2', { inputTokens: 272001 }, 0, 'us').spendUsd)
@@ -48,6 +50,22 @@ describe('November model coverage', () => {
     expect(computeCost(row, 'us-west-2', { inputTokens: 1000 }, 0, 'us', 'flex').spendUsd).toBeCloseTo(0.0022, 8);
     // No long-context tier is published, so none is invented.
     expect(row?.contextTiers).toBeUndefined();
+  });
+
+  it('dates every reviewed entry to the 2026-12-31 re-verification', () => {
+    // Each card and the Bedrock pricing page were re-read on 2026-12-31; no rate
+    // changed. PricingFallbackAge alarms 30 days after the oldest of these.
+    const reviewed = [
+      ...Object.keys(IMAGE_GENERATION_PRICES), 'zai.glm-5.3',
+      'moonshotai.kimi-k3.1', 'moonshotai.kimi-k3.2-flash',
+      'openai.gpt-6.2-astra', 'openai.gpt-6.2-sol', 'openai.gpt-6.1-terra', 'openai.gpt-6-astra',
+      'openai.gpt-6.1-sol', 'openai.gpt-6-sol', 'openai.gpt-6-luna', 'openai.gpt-5.6-sol',
+      'openai.gpt-5.6-terra', 'openai.gpt-5.6-luna', 'openai.gpt-5.5', 'openai.gpt-5.4',
+    ];
+    for (const model of reviewed) {
+      expect(publishedPricingFor(model)?.verifiedAt, model).toBe('2026-12-31T00:00:00.000Z');
+    }
+    expect(contextBoundaryFor('anthropic.claude-haiku-5-5')?.verifiedAt).toBe('2026-12-31T00:00:00.000Z');
   });
 
   it('names a reviewed boundary only for reviewed commercial models', () => {

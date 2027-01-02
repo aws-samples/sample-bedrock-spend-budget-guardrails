@@ -25,7 +25,7 @@ Application metrics use `service=bbg, stage=<stage>`. Update custom dashboards t
 |---|---|
 | `PricingGapCount` | One daily gauge, including zero, for models unresolved by API or reviewed website fallback |
 | `PricingRefreshAge` | Age of the oldest live automatically refreshed row |
-| `PricingFallbackAge` | Age of the oldest live website review, manual override, or reviewed catalog-tier metadata; alarm after 30 days |
+| `PricingFallbackAge` | Age of the oldest live website review, manual override, or reviewed catalog-tier metadata; alarm after 30 days. An override the live Price List matches exactly is re-verified on each refresh |
 | `UnpricedInvocations` | Committed primary invocations with wholly or partially missing rates; profile/lens updates do not duplicate the count |
 | `MeterUsageMissing` | Invocation metadata with no supported counters; explicit failures without usage and zero streaming-start records are excluded |
 | `ReconciliationUnattributedSpend` | CUR dollars without caller identity, including models whose account-level totals reconcile |

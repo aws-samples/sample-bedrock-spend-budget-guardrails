@@ -24,6 +24,10 @@ export const MODEL_ALIASES: Record<string, { fm?: string; ab?: string }> = {
   'cohere.embed-multilingual-v3:0:512': { fm: 'Cohere Embed Model 3 - Multilingual' },
   'cohere.embed-v4:0': { fm: 'Cohere Embed 4 Model' },
   'luma.ray-v2:0': { fm: 'Luma Ray2' },
+  // LFM says "GPT 5.4" / "GPT 5.5"; the commercial Price List says "OpenAI GPT-5.4"
+  // (verified 2026-12-31).
+  'openai.gpt-5.4': { fm: 'OpenAI GPT-5.4' },
+  'openai.gpt-5.5': { fm: 'OpenAI GPT-5.5' },
   // AmazonBedrock `model` renames.
   // The Price List adds the provider that LFM's "Ergo 1.0" omits (verified 2026-12-17).
   'amazon.ergo-1.0': { ab: 'Amazon Ergo 1.0' },

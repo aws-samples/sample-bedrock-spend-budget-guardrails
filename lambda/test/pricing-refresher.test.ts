@@ -87,6 +87,12 @@ describe('usagetype classifier — AmazonBedrockFoundationModels', () => {
       classifyFoundationModelsUsage('APN1-MP:APN1_MillionBatchInputTokens-Units'),
     ).toBeNull();
   });
+
+  it('classifies GPT-5.5 cached_input SKUs as cache reads, not input', () => {
+    expect(classifyFoundationModelsUsage('USE1-MP:USE1_cached_input_tokens_standard-Units')).toBe('cacheRead');
+    expect(classifyFoundationModelsUsage('USE1-MP:USE1_cached_input_tokens_long_ctx_standard-Units')).toBe('cacheRead');
+    expect(classifyFoundationModelsUsage('USE1-MP:USE1_input_tokens_standard-Units')).toBe('input');
+  });
 });
 
 describe('usagetype classifier — AmazonBedrock', () => {

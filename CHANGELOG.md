@@ -8,6 +8,17 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [2.6.1] - 2027-01-01
+
+A patch release, by the definitions at the top of this file: pricing fixes. Kimi K3.2 Flash is priced, GPT-5.4 and GPT-5.5 are priced from the AWS Price List, and the daily pricing refresh now re-checks operator overrides against the Price List. Override rows the Price List confirms gain a `verifiedAgainst` field. No `bbg:*` key, key schema, route, metric or alarm is added, renamed or removed, and no install needs operator action to upgrade.
+
+### Fixed
+
+- Pricing: the `PricingFallbackAge` alarm no longer stays red for operator overrides the Price List already confirms. An override was never re-checked, so its age only grew and no code release could clear the alarm. Each refresh now compares every override with the live Price List; when the Price List prices that model at exactly the override's rates (base, region, routing and context tiers), the refresh sets the override's `verifiedAt` and `verifiedAgainst: aws-price-list`. It never changes an override's rates and never deletes one. An override that differs from the Price List, or whose model the Price List does not price, keeps aging so the alarm still catches a stale price.
+- Pricing: GPT-5.4 and GPT-5.5 are priced from the commercial Price List. Bedrock lists them as "GPT 5.4" and "GPT 5.5", the Price List as "OpenAI GPT-5.4" and "OpenAI GPT-5.5", so the refresher used the website fallback; new aliases join them. GPT-5.5's cache-read SKUs are named `cached_input_tokens`, which the classifier read as input tokens; they are now cache reads.
+- Pricing: every reviewed website rate, context boundary and service-tier multiplier in `published-pricing.ts` was re-checked against its AWS model card or the Bedrock pricing page (and, for the Stability AI image services, the Price List) on 2026-12-31. No rate changed; the review date moves from 2026-10-11 and 2026-11-28 to 2026-12-31.
+- Pricing: Kimi K3.2 Flash (`moonshotai.kimi-k3.2-flash`, launched 2026-12-30) is now priced. It is not in the AWS Price List yet, so the daily refresh reported it as a gap and `PricingGapCount` alarmed. The refresher now uses the reviewed model-card rates: US CRIS $0.396 input, $1.584 output, $0.00792 cache read and $0.594 cache write per 1M tokens; Global CRIS $0.36, $1.44, $0.0072 and $0.54; Priority at 1.75x and Flex at 0.5x. Kimi K3's Price List rates are not borrowed.
+
 ## [2.6.0] - 2026-12-28
 
 A minor release, by the definitions at the top of this file: requests sent through an Amazon Bedrock gateway (preview) are now metered and priced under the model they reach, with two new meter metrics (`MeterGatewayAliasReadFailed`, `MeterGatewayCallerUnknown`) and a new `gatewayAliases` field on `/admin/spend` and `/me/spend` rows. The meter role gains two read-only Bedrock permissions, which the deploy adds. No `bbg:*` key, key schema, route or metric is renamed or removed, and no install needs operator action to upgrade. Gateway spend, booked at $0 before, now counts toward budgets.
@@ -469,7 +480,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.6.0...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.6.1...HEAD
+[2.6.1]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.6.1
 [2.6.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.6.0
 [2.5.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.5.0
 [2.4.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.4.0

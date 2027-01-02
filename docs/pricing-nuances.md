@@ -45,7 +45,10 @@ Verified public sources include:
 `PricingFallbackAge` also includes catalog rows that retain reviewed context
 boundaries or service-tier metadata. Never advance `verifiedAt` merely because
 the scheduled Lambda ran. Operator `source=override` rows remain protected;
-review or retire stale overrides explicitly rather than overwriting them.
+review or retire stale overrides explicitly rather than overwriting them. The
+one automatic review is a comparison with the live Price List: when it prices
+the model at exactly the override's rates, the refresher sets `verifiedAt`
+(with `verifiedAgainst: aws-price-list`) and nothing else.
 
 Nova 2.5 Sonic demonstrates a different failure: its catalog SKUs spell the unit
 `1k tokens`. Matching is case-insensitive and stored token units remain canonical

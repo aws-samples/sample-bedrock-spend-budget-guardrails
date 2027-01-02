@@ -31,7 +31,7 @@ aws lambda invoke --function-name dev-bbg-pricing-refresher \
 
 - Add a missing alias or usage classifier when a matching SKU already exists. Cover the actual API shape with a regression fixture.
 - Add reviewed published rates in `lambda/src/pricing-refresher/published-pricing.ts` when the official website publishes rates before the API. Never borrow another model's price solely because its name is similar.
-- Preserve operator overrides. Refreshes do not replace `source=override` rows, even after API pricing appears. Review and explicitly remove or migrate an obsolete override.
+- Preserve operator overrides. Refreshes do not replace `source=override` rows, even after API pricing appears; they only re-date an override whose rates exactly match the Price List (see [PricingFallbackAge](pricing-fallback-age.md)). Review and explicitly remove or migrate an obsolete override.
 - For historical unpriced usage, use an audited conditional repair plan as described in [Pricing accuracy](../../pricing-accuracy.md). Reinvoking the refresher changes future prices; it does not repair past usage automatically.
 
 ## Verification

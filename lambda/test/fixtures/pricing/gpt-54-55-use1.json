@@ -1,0 +1,494 @@
+[
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Prompt cache read input tokens",
+    "feature": "On-demand Inference",
+    "provider": "OpenAI",
+    "usagetype": "USE1-MP:USE1_cache_read_tokens_long_ctx_standard-Units",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "OpenAI GPT-5.4",
+    "servicename": "OpenAI GPT-5.4 (Amazon Bedrock Edition)",
+    "operation": ""
+   },
+   "sku": "8M523ZNB4T83V427"
+  },
+  "terms": {
+   "OnDemand": {
+    "8M523ZNB4T83V427.4799GE89SK": {
+     "priceDimensions": {
+      "8M523ZNB4T83V427.4799GE89SK.6YS6EN2CT7": {
+       "unit": "1M tokens",
+       "endRange": "Inf",
+       "description": "AWS Marketplace software usage|us-east-1|cache_read_tokens_long_ctx_standard",
+       "appliesTo": [],
+       "rateCode": "8M523ZNB4T83V427.4799GE89SK.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.5500000000"
+       }
+      }
+     },
+     "sku": "8M523ZNB4T83V427",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "4799GE89SK",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Prompt cache read input tokens",
+    "feature": "On-demand Inference",
+    "provider": "OpenAI",
+    "usagetype": "USE1-MP:USE1_cache_read_tokens_standard-Units",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "OpenAI GPT-5.4",
+    "servicename": "OpenAI GPT-5.4 (Amazon Bedrock Edition)",
+    "operation": ""
+   },
+   "sku": "D8C8XCCC5Z2QTTYA"
+  },
+  "terms": {
+   "OnDemand": {
+    "D8C8XCCC5Z2QTTYA.4799GE89SK": {
+     "priceDimensions": {
+      "D8C8XCCC5Z2QTTYA.4799GE89SK.6YS6EN2CT7": {
+       "unit": "1M tokens",
+       "endRange": "Inf",
+       "description": "AWS Marketplace software usage|us-east-1|cache_read_tokens_standard",
+       "appliesTo": [],
+       "rateCode": "D8C8XCCC5Z2QTTYA.4799GE89SK.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.2750000000"
+       }
+      }
+     },
+     "sku": "D8C8XCCC5Z2QTTYA",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "4799GE89SK",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Input tokens",
+    "feature": "On-demand Inference",
+    "provider": "OpenAI",
+    "usagetype": "USE1-MP:USE1_input_tokens_long_ctx_standard-Units",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "OpenAI GPT-5.4",
+    "servicename": "OpenAI GPT-5.4 (Amazon Bedrock Edition)",
+    "operation": ""
+   },
+   "sku": "4EKPNWFW9DBKDMHC"
+  },
+  "terms": {
+   "OnDemand": {
+    "4EKPNWFW9DBKDMHC.4799GE89SK": {
+     "priceDimensions": {
+      "4EKPNWFW9DBKDMHC.4799GE89SK.6YS6EN2CT7": {
+       "unit": "1M tokens",
+       "endRange": "Inf",
+       "description": "AWS Marketplace software usage|us-east-1|input_tokens_long_ctx_standard",
+       "appliesTo": [],
+       "rateCode": "4EKPNWFW9DBKDMHC.4799GE89SK.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "5.5000000000"
+       }
+      }
+     },
+     "sku": "4EKPNWFW9DBKDMHC",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "4799GE89SK",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Input tokens",
+    "feature": "On-demand Inference",
+    "provider": "OpenAI",
+    "usagetype": "USE1-MP:USE1_input_tokens_standard-Units",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "OpenAI GPT-5.4",
+    "servicename": "OpenAI GPT-5.4 (Amazon Bedrock Edition)",
+    "operation": ""
+   },
+   "sku": "ZCNH3R8Q8QEEZQD7"
+  },
+  "terms": {
+   "OnDemand": {
+    "ZCNH3R8Q8QEEZQD7.4799GE89SK": {
+     "priceDimensions": {
+      "ZCNH3R8Q8QEEZQD7.4799GE89SK.6YS6EN2CT7": {
+       "unit": "1M tokens",
+       "endRange": "Inf",
+       "description": "AWS Marketplace software usage|us-east-1|input_tokens_standard",
+       "appliesTo": [],
+       "rateCode": "ZCNH3R8Q8QEEZQD7.4799GE89SK.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "2.7500000000"
+       }
+      }
+     },
+     "sku": "ZCNH3R8Q8QEEZQD7",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "4799GE89SK",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Output tokens",
+    "feature": "On-demand Inference",
+    "provider": "OpenAI",
+    "usagetype": "USE1-MP:USE1_output_tokens_long_ctx_standard-Units",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "OpenAI GPT-5.4",
+    "servicename": "OpenAI GPT-5.4 (Amazon Bedrock Edition)",
+    "operation": ""
+   },
+   "sku": "A2KQHG6N7V3YT6VJ"
+  },
+  "terms": {
+   "OnDemand": {
+    "A2KQHG6N7V3YT6VJ.4799GE89SK": {
+     "priceDimensions": {
+      "A2KQHG6N7V3YT6VJ.4799GE89SK.6YS6EN2CT7": {
+       "unit": "1M tokens",
+       "endRange": "Inf",
+       "description": "AWS Marketplace software usage|us-east-1|output_tokens_long_ctx_standard",
+       "appliesTo": [],
+       "rateCode": "A2KQHG6N7V3YT6VJ.4799GE89SK.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "24.7500000000"
+       }
+      }
+     },
+     "sku": "A2KQHG6N7V3YT6VJ",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "4799GE89SK",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Output tokens",
+    "feature": "On-demand Inference",
+    "provider": "OpenAI",
+    "usagetype": "USE1-MP:USE1_output_tokens_standard-Units",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "OpenAI GPT-5.4",
+    "servicename": "OpenAI GPT-5.4 (Amazon Bedrock Edition)",
+    "operation": ""
+   },
+   "sku": "5VG6VAA3WPH9D82X"
+  },
+  "terms": {
+   "OnDemand": {
+    "5VG6VAA3WPH9D82X.4799GE89SK": {
+     "priceDimensions": {
+      "5VG6VAA3WPH9D82X.4799GE89SK.6YS6EN2CT7": {
+       "unit": "1M tokens",
+       "endRange": "Inf",
+       "description": "AWS Marketplace software usage|us-east-1|output_tokens_standard",
+       "appliesTo": [],
+       "rateCode": "5VG6VAA3WPH9D82X.4799GE89SK.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "16.5000000000"
+       }
+      }
+     },
+     "sku": "5VG6VAA3WPH9D82X",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "4799GE89SK",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Prompt cache read input tokens",
+    "feature": "On-demand Inference",
+    "provider": "OpenAI",
+    "usagetype": "USE1-MP:USE1_cached_input_tokens_long_ctx_standard-Units",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "OpenAI GPT-5.5",
+    "servicename": "OpenAI GPT-5.5 (Amazon Bedrock Edition)",
+    "operation": ""
+   },
+   "sku": "S5VFTW9YMHXBUYBF"
+  },
+  "terms": {
+   "OnDemand": {
+    "S5VFTW9YMHXBUYBF.4799GE89SK": {
+     "priceDimensions": {
+      "S5VFTW9YMHXBUYBF.4799GE89SK.6YS6EN2CT7": {
+       "unit": "1M tokens",
+       "endRange": "Inf",
+       "description": "AWS Marketplace software usage|us-east-1|cached_input_tokens_long_ctx_standard",
+       "appliesTo": [],
+       "rateCode": "S5VFTW9YMHXBUYBF.4799GE89SK.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "1.1000000000"
+       }
+      }
+     },
+     "sku": "S5VFTW9YMHXBUYBF",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "4799GE89SK",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Prompt cache read input tokens",
+    "feature": "On-demand Inference",
+    "provider": "OpenAI",
+    "usagetype": "USE1-MP:USE1_cached_input_tokens_standard-Units",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "OpenAI GPT-5.5",
+    "servicename": "OpenAI GPT-5.5 (Amazon Bedrock Edition)",
+    "operation": ""
+   },
+   "sku": "KSMCP8UD2KB6P4N9"
+  },
+  "terms": {
+   "OnDemand": {
+    "KSMCP8UD2KB6P4N9.4799GE89SK": {
+     "priceDimensions": {
+      "KSMCP8UD2KB6P4N9.4799GE89SK.6YS6EN2CT7": {
+       "unit": "1M tokens",
+       "endRange": "Inf",
+       "description": "AWS Marketplace software usage|us-east-1|cached_input_tokens_standard",
+       "appliesTo": [],
+       "rateCode": "KSMCP8UD2KB6P4N9.4799GE89SK.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "0.5500000000"
+       }
+      }
+     },
+     "sku": "KSMCP8UD2KB6P4N9",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "4799GE89SK",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Input tokens",
+    "feature": "On-demand Inference",
+    "provider": "OpenAI",
+    "usagetype": "USE1-MP:USE1_input_tokens_long_ctx_standard-Units",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "OpenAI GPT-5.5",
+    "servicename": "OpenAI GPT-5.5 (Amazon Bedrock Edition)",
+    "operation": ""
+   },
+   "sku": "FH8YEJY4EK2SEJHS"
+  },
+  "terms": {
+   "OnDemand": {
+    "FH8YEJY4EK2SEJHS.4799GE89SK": {
+     "priceDimensions": {
+      "FH8YEJY4EK2SEJHS.4799GE89SK.6YS6EN2CT7": {
+       "unit": "1M tokens",
+       "endRange": "Inf",
+       "description": "AWS Marketplace software usage|us-east-1|input_tokens_long_ctx_standard",
+       "appliesTo": [],
+       "rateCode": "FH8YEJY4EK2SEJHS.4799GE89SK.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "11.0000000000"
+       }
+      }
+     },
+     "sku": "FH8YEJY4EK2SEJHS",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "4799GE89SK",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Input tokens",
+    "feature": "On-demand Inference",
+    "provider": "OpenAI",
+    "usagetype": "USE1-MP:USE1_input_tokens_standard-Units",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "OpenAI GPT-5.5",
+    "servicename": "OpenAI GPT-5.5 (Amazon Bedrock Edition)",
+    "operation": ""
+   },
+   "sku": "ZZTZXV23K4XHZH9P"
+  },
+  "terms": {
+   "OnDemand": {
+    "ZZTZXV23K4XHZH9P.4799GE89SK": {
+     "priceDimensions": {
+      "ZZTZXV23K4XHZH9P.4799GE89SK.6YS6EN2CT7": {
+       "unit": "1M tokens",
+       "endRange": "Inf",
+       "description": "AWS Marketplace software usage|us-east-1|input_tokens_standard",
+       "appliesTo": [],
+       "rateCode": "ZZTZXV23K4XHZH9P.4799GE89SK.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "5.5000000000"
+       }
+      }
+     },
+     "sku": "ZZTZXV23K4XHZH9P",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "4799GE89SK",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Output tokens",
+    "feature": "On-demand Inference",
+    "provider": "OpenAI",
+    "usagetype": "USE1-MP:USE1_output_tokens_long_ctx_standard-Units",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "OpenAI GPT-5.5",
+    "servicename": "OpenAI GPT-5.5 (Amazon Bedrock Edition)",
+    "operation": ""
+   },
+   "sku": "BDWUSCJ89KFG6RTF"
+  },
+  "terms": {
+   "OnDemand": {
+    "BDWUSCJ89KFG6RTF.4799GE89SK": {
+     "priceDimensions": {
+      "BDWUSCJ89KFG6RTF.4799GE89SK.6YS6EN2CT7": {
+       "unit": "1M tokens",
+       "endRange": "Inf",
+       "description": "AWS Marketplace software usage|us-east-1|output_tokens_long_ctx_standard",
+       "appliesTo": [],
+       "rateCode": "BDWUSCJ89KFG6RTF.4799GE89SK.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "49.5000000000"
+       }
+      }
+     },
+     "sku": "BDWUSCJ89KFG6RTF",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "4799GE89SK",
+     "termAttributes": {}
+    }
+   }
+  }
+ },
+ {
+  "product": {
+   "productFamily": "Amazon Bedrock",
+   "attributes": {
+    "regionCode": "us-east-1",
+    "inferenceType": "Output tokens",
+    "feature": "On-demand Inference",
+    "provider": "OpenAI",
+    "usagetype": "USE1-MP:USE1_output_tokens_standard-Units",
+    "locationType": "AWS Region",
+    "location": "US East (N. Virginia)",
+    "model": "OpenAI GPT-5.5",
+    "servicename": "OpenAI GPT-5.5 (Amazon Bedrock Edition)",
+    "operation": ""
+   },
+   "sku": "RDJZNHWMP6THA68A"
+  },
+  "terms": {
+   "OnDemand": {
+    "RDJZNHWMP6THA68A.4799GE89SK": {
+     "priceDimensions": {
+      "RDJZNHWMP6THA68A.4799GE89SK.6YS6EN2CT7": {
+       "unit": "1M tokens",
+       "endRange": "Inf",
+       "description": "AWS Marketplace software usage|us-east-1|output_tokens_standard",
+       "appliesTo": [],
+       "rateCode": "RDJZNHWMP6THA68A.4799GE89SK.6YS6EN2CT7",
+       "beginRange": "0",
+       "pricePerUnit": {
+        "USD": "33.0000000000"
+       }
+      }
+     },
+     "sku": "RDJZNHWMP6THA68A",
+     "effectiveDate": "2026-12-01T00:00:00Z",
+     "offerTermCode": "4799GE89SK",
+     "termAttributes": {}
+    }
+   }
+  }
+ }
+]

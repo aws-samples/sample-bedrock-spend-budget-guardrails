@@ -5,7 +5,7 @@ import {
   PricingClient,
 } from '@aws-sdk/client-pricing';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, PutCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, GetCommand, PutCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { dimensionsOf, type Dimension, type DimensionKind, type PricingRow } from '../shared/pricing.js';
 import { contextBoundaryFor, publishedPricingFor } from './published-pricing.js';
 import { logger, metrics, MetricUnit } from '../shared/powertools.js';
@@ -818,6 +818,98 @@ export const resolveModelPricing = async (
   return regional;
 };
 
+type Dims = Partial<Record<DimensionKind, Dimension>>;
+const sameDims = (a: Dims | undefined, b: Dims | undefined): boolean => {
+  const ka = Object.keys(a ?? {}) as DimensionKind[];
+  if (ka.length !== Object.keys(b ?? {}).length) return false;
+  return ka.every((k) => {
+    const x = a?.[k]; const y = b?.[k];
+    if (!x || !y || x.unit !== y.unit) return false;
+    // Catalog rates are per-1M prices divided by 1000: allow float noise only.
+    return Math.abs(Number(x.pricePerUnit) - Number(y.pricePerUnit)) <= 1e-9 * Math.abs(Number(y.pricePerUnit));
+  });
+};
+const sameModes = (a: Record<string, Dims> | undefined, b: Record<string, Dims> | undefined): boolean => {
+  const ka = Object.keys(a ?? {});
+  return ka.length === Object.keys(b ?? {}).length && ka.every((m) => sameDims(a?.[m], b?.[m]));
+};
+const modesOf = (routing: PriceRow['routing']): Record<string, Dims> =>
+  Object.fromEntries(Object.entries(routing ?? {}).map(([m, bucket]) => [m, bucket.dimensions]));
+
+/**
+ * True when the live Price List prices a model at exactly an override's rates
+ * (base, region, routing and context tiers) in every metered region where it
+ * lists the model, and lists it in at least one. A region priced wholly or
+ * partly from the website fallback is not Price List evidence and is skipped.
+ * Rates the Price List cannot confirm (service-tier multipliers, video
+ * variants) never match.
+ */
+export const overrideMatchesCatalog = (row: PricingRow, regional: RegionalPricing): boolean => {
+  if (row.serviceTierMultipliers || row.videoOutputPricing) return false;
+  const priced = Object.entries(regional)
+    .filter(([, r]) => Object.keys(r.dimensions).length > 0 && !r.websiteFallback);
+  if (priced.length === 0) return false;
+  // A regional rate the Price List cannot see is unverified: never stamp over it.
+  const pricedRegions = new Set(priced.map(([region]) => region));
+  const tiers = row.contextTiers ?? [];
+  const regionKeys = [row.regionDimensions, row.regionRates, ...tiers.map((t) => t.regionDimensions)]
+    .flatMap((byRegion) => Object.keys(byRegion ?? {}));
+  if (regionKeys.some((region) => !pricedRegions.has(region))) return false;
+  return priced.every(([region, r]) => {
+    // Compare what the meter bills: base, regional and legacy fields merged.
+    if (!sameDims(dimensionsOf(row, region), r.dimensions)) return false;
+    if (!sameModes(row.routingDimensions, modesOf(r.routing))) return false;
+    const catalogTiers = Object.entries(r.contextTiers ?? {});
+    if (catalogTiers.length !== tiers.length) return false;
+    return tiers.every((t) => {
+      const c = r.contextTiers?.[t.minInputTokens];
+      return !!c && sameDims({ ...t.dimensions, ...t.regionDimensions?.[region] }, c.dimensions)
+        && sameModes(t.routingDimensions, modesOf(c.routing));
+    });
+  });
+};
+
+/**
+ * An operator override is never rewritten or deleted here. When the live Price
+ * List prices its model at exactly its rates, this run counts as a review:
+ * only `verifiedAt` (and `verifiedAgainst`) advance, so PricingFallbackAge
+ * measures a real check. A mismatch, or a model the Price List does not
+ * price, leaves the override to age until an operator reviews it.
+ */
+const reverifyOverride = async (modelId: string, regional: RegionalPricing): Promise<void> => {
+  try {
+    const { Item } = await ddb.send(new GetCommand({ TableName: PRICING_TABLE, Key: { model: modelId }, ConsistentRead: true }));
+    if (!Item || Item.source !== 'override') return;
+    if (!overrideMatchesCatalog(Item as PricingRow, regional)) {
+      logger.info('Operator override differs from the Price List; left to age', { modelId });
+      return;
+    }
+    // Only the exact row compared above: an operator save in between wins.
+    const unchanged = (attr: 'fetchedAt' | 'verifiedAt'): string =>
+      Item[attr] === undefined ? `attribute_not_exists(${attr})` : `${attr} = :${attr}`;
+    await ddb.send(new UpdateCommand({
+      TableName: PRICING_TABLE,
+      Key: { model: modelId },
+      UpdateExpression: 'SET verifiedAt = :now, verifiedAgainst = :source',
+      ConditionExpression: `#source = :override AND ${unchanged('fetchedAt')} AND ${unchanged('verifiedAt')}`,
+      ExpressionAttributeNames: { '#source': 'source' },
+      ExpressionAttributeValues: {
+        ':now': new Date().toISOString(), ':source': 'aws-price-list', ':override': 'override',
+        ...(Item.fetchedAt === undefined ? {} : { ':fetchedAt': Item.fetchedAt }),
+        ...(Item.verifiedAt === undefined ? {} : { ':verifiedAt': Item.verifiedAt }),
+      },
+    }));
+    logger.info('Operator override matches the Price List; re-verified', { modelId });
+  } catch (err) {
+    // A review is optional: never fail the refresh over it.
+    if ((err as Error).name === 'ConditionalCheckFailedException') {
+      logger.info('Operator override changed during re-verification; left alone', { modelId });
+    } else {
+      logger.warn('Operator override re-verification failed; left alone', { modelId, err: (err as Error).message });
+    }
+  }
+};
+
 const writePricingRow = async (
   modelId: string,
   modelName: string,
@@ -947,6 +1039,7 @@ const writePricingRow = async (
   } catch (err) {
     if ((err as Error).name !== 'ConditionalCheckFailedException') throw err;
     logger.info('Preserved operator pricing override', { modelId });
+    await reverifyOverride(modelId, regional);
   }
 };
 

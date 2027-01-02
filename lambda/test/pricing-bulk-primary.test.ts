@@ -12,6 +12,12 @@ const capturedHaiku55Skus = JSON.parse(readFileSync(new URL('./fixtures/pricing/
 let includeNovemberSkus = false;
 // Live us-east-1 Price List SKUs captured 2026-12-17 (public price data).
 const capturedErgoSkus = JSON.parse(readFileSync(new URL('./fixtures/pricing/ergo-10-use1.json', import.meta.url), 'utf8'));
+// Live us-east-1 Kimi K3 SKUs captured 2026-12-31 (public price data). The
+// Price List has none for Kimi K3.2 Flash yet.
+const capturedKimiK3Skus = JSON.parse(readFileSync(new URL('./fixtures/pricing/kimi-k3-use1.json', import.meta.url), 'utf8'));
+// Live us-east-1 commercial GPT-5.4 and GPT-5.5 SKUs captured 2026-12-31
+// (public price data). GPT-5.5 names its cache reads `cached_input_tokens`.
+const capturedGpt5455Skus = JSON.parse(readFileSync(new URL('./fixtures/pricing/gpt-54-55-use1.json', import.meta.url), 'utf8'));
 let includeDecemberSkus = false;
 let reverseOctoberSkus = false;
 let omitLongContextCacheRead = false;
@@ -83,6 +89,12 @@ vi.mock('@aws-sdk/lib-dynamodb', () => {
     ScanCommand: class extends FakeCommand {
       readonly _kind = 'ScanCommand';
     },
+    GetCommand: class extends FakeCommand {
+      readonly _kind = 'GetCommand';
+    },
+    UpdateCommand: class extends FakeCommand {
+      readonly _kind = 'UpdateCommand';
+    },
   };
 });
 
@@ -141,10 +153,11 @@ vi.mock('../src/pricing-refresher/bulk-offer.js', async (importOriginal) => {
         !s.product.attributes.usagetype.includes('cache_read_tokens_long_ctx_global_standard'));
       if (serviceCode === 'AmazonBedrock') return [...AB_SKUS, ...capturedGrokSkus, ...capturedReelSkus,
         ...(includeOctoberSkus ? capturedSonicSkus : []),
-        ...(includeDecemberSkus ? capturedErgoSkus : [])];
+        ...(includeDecemberSkus ? [...capturedErgoSkus, ...capturedKimiK3Skus] : [])];
       if (serviceCode === 'AmazonBedrockFoundationModels') return [...FM_SKUS, ...capturedLumaSkus,
         ...(includeOctoberSkus ? astra : []),
-        ...(includeNovemberSkus ? [...capturedAstra62Skus, ...capturedHaiku55Skus] : [])];
+        ...(includeNovemberSkus ? [...capturedAstra62Skus, ...capturedHaiku55Skus] : []),
+        ...(includeDecemberSkus ? capturedGpt5455Skus : [])];
       return [];
     }),
   };
@@ -221,7 +234,7 @@ describe('pricing-refresher — bulk-primary contract', () => {
     expect(computeCost(row, 'us-east-1', { inputTokens: 1001, cacheReadTokens: 270000,
       cacheWriteTokens: 1000, outputTokens: 1000 }, 0, 'global').spendUsd).toBeCloseTo(0.66002, 8);
     expect(row.serviceTierMultipliers.ultrafast).toBe(6);
-    expect(row.verifiedAt).toBe('2026-10-11T00:00:00.000Z');
+    expect(row.verifiedAt).toBe('2026-12-31T00:00:00.000Z');
   });
 
   it('keeps GPT-6.2 Astra catalog long-context and Ultrafast prices with the reviewed card', async () => {
@@ -295,6 +308,154 @@ describe('pricing-refresher — bulk-primary contract', () => {
     // Priced from the bulk file, not the Query fallback, and no gap remains.
     expect(captured().filter((m) => m.name === 'PricingQueryFallbackUsed')).toHaveLength(0);
     expect(out.gaps).toEqual([]);
+  });
+
+  it('prices Kimi K3.2 Flash from its reviewed card, never from the Kimi K3 SKUs', async () => {
+    includeDecemberSkus = true;
+    bedrockSendMock.mockResolvedValue({ modelSummaries: [
+      { modelId: 'moonshotai.kimi-k3.2-flash', modelName: 'Kimi K3.2 Flash', providerName: 'Moonshot AI' },
+      { modelId: 'moonshotai.kimi-k3', modelName: 'Kimi K3', providerName: 'Moonshot AI' },
+    ] });
+    const out = await (await importHandler())();
+    expect(out.gaps).toEqual([]);
+    const rows = ddbSendMock.mock.calls.filter(([c]) => c._kind === 'PutCommand').map(([c]) => c.input.Item);
+    const flash = rows.find((r) => r.model === 'moonshotai.kimi-k3.2-flash');
+    expect(flash.source).toBe('aws-website');
+    expect(flash.sourceUrl).toContain('model-card-moonshot-ai-kimi-k3-2-flash.html');
+    // Card, per 1M tokens: US CRIS $0.396 / $1.584, cache read $0.00792, write $0.594.
+    expect(flash.dimensions.inputTokens.pricePerUnit).toBeCloseTo(0.000396, 12);
+    expect(flash.dimensions.outputTokens.pricePerUnit).toBeCloseTo(0.001584, 12);
+    expect(flash.dimensions.cacheReadTokens.pricePerUnit).toBeCloseTo(0.00000792, 12);
+    expect(flash.dimensions.cacheWriteTokens.pricePerUnit).toBeCloseTo(0.000594, 12);
+    // Global CRIS $0.36 / $1.44, cache read $0.0072, write $0.54.
+    expect(flash.routingDimensions.global.inputTokens.pricePerUnit).toBeCloseTo(0.00036, 12);
+    expect(flash.routingDimensions.global.outputTokens.pricePerUnit).toBeCloseTo(0.00144, 12);
+    expect(flash.serviceTierMultipliers).toEqual({ priority: 1.75, flex: 0.5 });
+    // No long-context tier is published, so none is invented.
+    expect(flash.contextTiers).toBeUndefined();
+    // Kimi K3 keeps its own catalog rates: the similar name is never borrowed.
+    const k3 = rows.find((r) => r.model === 'moonshotai.kimi-k3');
+    expect(k3.source).toBe('pricing-api');
+    expect(k3.dimensions.inputTokens.pricePerUnit).toBe(0.0033);
+    const { computeCost } = await import('../src/shared/pricing.js');
+    // One million tokens of each kind bills the sum of the card's four rates.
+    const usage = { inputTokens: 1e6, cacheWriteTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6 };
+    expect(computeCost(flash, 'us-west-2', usage, 0, 'us').spendUsd).toBeCloseTo(2.58192, 6);
+    expect(computeCost(flash, 'us-west-2', usage, 0, 'global').spendUsd).toBeCloseTo(2.3472, 6);
+  });
+
+  it('prices GPT 5.4 and GPT 5.5 from the catalog, whose names add a hyphen', async () => {
+    includeDecemberSkus = true;
+    // Live ListFoundationModels names: "GPT 5.4", "GPT 5.5"; the Price List says "OpenAI GPT-5.4".
+    bedrockSendMock.mockResolvedValue({ modelSummaries: [
+      { modelId: 'openai.gpt-5.4', modelName: 'GPT 5.4', providerName: 'OpenAI' },
+      { modelId: 'openai.gpt-5.5', modelName: 'GPT 5.5', providerName: 'OpenAI' },
+    ] });
+    const out = await (await importHandler())();
+    expect(out.gaps).toEqual([]);
+    const rows = ddbSendMock.mock.calls.filter(([c]) => c._kind === 'PutCommand').map(([c]) => c.input.Item);
+    const g54 = rows.find((r) => r.model === 'openai.gpt-5.4');
+    const g55 = rows.find((r) => r.model === 'openai.gpt-5.5');
+    // Catalog rates, not the website fallback.
+    expect(g54.source).toBe('pricing-api');
+    expect(g55.source).toBe('pricing-api');
+    expect(g54.dimensions.inputTokens.pricePerUnit).toBeCloseTo(0.00275, 12);
+    expect(g54.dimensions.cacheReadTokens.pricePerUnit).toBeCloseTo(0.000275, 12);
+    expect(g54.dimensions.outputTokens.pricePerUnit).toBeCloseTo(0.0165, 12);
+    // `cached_input_tokens` is a cache read: it must not displace the $5.50 input rate.
+    expect(g55.dimensions.inputTokens.pricePerUnit).toBeCloseTo(0.0055, 12);
+    expect(g55.dimensions.cacheReadTokens.pricePerUnit).toBeCloseTo(0.00055, 12);
+    expect(g55.dimensions.outputTokens.pricePerUnit).toBeCloseTo(0.033, 12);
+    // Neither card publishes an explicit cache write, so none is invented.
+    expect(g54.dimensions.cacheWriteTokens).toBeUndefined();
+    expect(g55.dimensions.cacheWriteTokens).toBeUndefined();
+    // The catalog's long_ctx SKUs apply above the card's 272,000-token boundary.
+    expect(g55.contextTiers).toHaveLength(1);
+    expect(g55.contextTiers[0].minInputTokens).toBe(272001);
+    expect(g55.contextTiers[0].dimensions.inputTokens.pricePerUnit).toBeCloseTo(0.011, 12);
+    expect(g55.contextTiers[0].dimensions.cacheReadTokens.pricePerUnit).toBeCloseTo(0.0011, 12);
+    expect(g55.contextTiers[0].dimensions.outputTokens.pricePerUnit).toBeCloseTo(0.0495, 12);
+    expect(captured().filter((m) => m.name === 'PricingQueryFallbackUsed')).toHaveLength(0);
+  });
+
+  describe('re-verifies operator overrides against the live Price List', () => {
+    const d = (pricePerUnit: number) => ({ unit: '1K tokens', pricePerUnit });
+    // Shape of the live 123456789012 override rows (authored 2026-07-30).
+    const override = (model: string, input: number, read: number, output: number,
+      long: [number, number, number]) => ({
+      model, source: 'override', fetchedAt: '2026-07-30T20:29:06.400Z', verifiedAt: '2026-10-11T12:22:27.055Z',
+      inputPer1k: input, outputPer1k: output, cacheReadPer1k: read,
+      dimensions: { inputTokens: d(input), cacheReadTokens: d(read), outputTokens: d(output) },
+      contextTiers: [{ minInputTokens: 272001,
+        dimensions: { inputTokens: d(long[0]), cacheReadTokens: d(long[1]), outputTokens: d(long[2]) } }],
+    });
+    const rows: Record<string, Record<string, unknown>> = {
+      // Exactly the catalog's rates.
+      'openai.gpt-5.4': override('openai.gpt-5.4', 0.00275, 0.000275, 0.0165, [0.0055, 0.00055, 0.02475]),
+      // A stale price: input differs from the catalog's $5.50 per 1M.
+      'openai.gpt-5.5': override('openai.gpt-5.5', 0.005, 0.00055, 0.033, [0.011, 0.0011, 0.0495]),
+      // No Price List entry: only the reviewed website card prices it.
+      'moonshotai.kimi-k3.2-flash': override('moonshotai.kimi-k3.2-flash', 0.000396, 0.00000792, 0.001584,
+        [0.000396, 0.00000792, 0.001584]),
+    };
+    const run = async () => {
+      includeDecemberSkus = true;
+      bedrockSendMock.mockResolvedValue({ modelSummaries: [
+        { modelId: 'openai.gpt-5.4', modelName: 'GPT 5.4', providerName: 'OpenAI' },
+        { modelId: 'openai.gpt-5.5', modelName: 'GPT 5.5', providerName: 'OpenAI' },
+        { modelId: 'moonshotai.kimi-k3.2-flash', modelName: 'Kimi K3.2 Flash', providerName: 'Moonshot AI' },
+      ] });
+      ddbSendMock.mockImplementation(async (c) => {
+        if (c._kind === 'PutCommand' && rows[c.input.Item.model]) {
+          throw Object.assign(new Error('operator override'), { name: 'ConditionalCheckFailedException' });
+        }
+        if (c._kind === 'GetCommand') return { Item: rows[c.input.Key.model] };
+        return {};
+      });
+      const out = await (await importHandler())();
+      expect(out.gaps).toEqual([]);
+      return ddbSendMock.mock.calls.filter(([c]) => c._kind === 'UpdateCommand').map(([c]) => c.input);
+    };
+
+    it('stamps only verifiedAt on an override the catalog matches exactly', async () => {
+      const updates = (await run()).filter((u) => u.Key.model === 'openai.gpt-5.4');
+      expect(updates).toHaveLength(1);
+      const [u] = updates;
+      expect(u.UpdateExpression).toBe('SET verifiedAt = :now, verifiedAgainst = :source');
+      expect(Date.parse(u.ExpressionAttributeValues[':now'])).toBeGreaterThan(Date.parse('2026-12-31T00:00:00Z'));
+      expect(u.ExpressionAttributeValues[':source']).toBe('aws-price-list');
+      // Only if the row is still the same override the refresher compared.
+      expect(u.ConditionExpression).toContain('#source = :override');
+      expect(u.ExpressionAttributeValues[':override']).toBe('override');
+      expect(u.ExpressionAttributeValues[':fetchedAt']).toBe('2026-07-30T20:29:06.400Z');
+      expect(u.ExpressionAttributeValues[':verifiedAt']).toBe('2026-10-11T12:22:27.055Z');
+      // Rates are never written.
+      expect(JSON.stringify(u)).not.toMatch(/dimensions|Per1k|contextTiers/);
+    });
+
+    it('leaves an override alone when its rates differ from the catalog', async () => {
+      expect((await run()).filter((u) => u.Key.model === 'openai.gpt-5.5')).toEqual([]);
+    });
+
+    it.each([
+      // The meter bills a legacy cache-write rate the catalog does not have.
+      ['a legacy rate field', { cacheWritePer1k: 0.5 }],
+      // The catalog cannot confirm a rate for a region it does not price.
+      ['a rate for a region the catalog does not price',
+        { regionDimensions: { 'eu-west-1': { inputTokens: d(0.009) } } }],
+    ])('leaves an override alone when it carries %s', async (_, extra) => {
+      const base = rows['openai.gpt-5.4'];
+      rows['openai.gpt-5.4'] = { ...base, ...extra };
+      try {
+        expect((await run()).filter((u) => u.Key.model === 'openai.gpt-5.4')).toEqual([]);
+      } finally {
+        rows['openai.gpt-5.4'] = base;
+      }
+    });
+
+    it('leaves an override alone when the Price List has no entry for the model', async () => {
+      expect((await run()).filter((u) => u.Key.model === 'moonshotai.kimi-k3.2-flash')).toEqual([]);
+    });
   });
 
   it('accepts the actual lowercase token unit from Nova 2.5 Sonic SKUs', async () => {

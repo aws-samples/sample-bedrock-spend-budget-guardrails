@@ -150,12 +150,12 @@ curl -X POST https://<api-url>/admin/pricing/overrides \
   }'
 ```
 
-The override row has `source: "override"` and is preserved across daily refreshes (the refresher only writes rows with `source: "pricing-api*"`).
+The override row has `source: "override"` and is preserved across daily refreshes: the refresher never rewrites its rates and never deletes it. When a refresh finds the live Price List pricing that model at exactly the override's rates, it sets only `verifiedAt` (and `verifiedAgainst: "aws-price-list"`), so `PricingFallbackAge` reflects that check. An override that differs from the Price List keeps aging.
 
 ## Idempotency / safety notes
 
-- **Safe to re-run any time.** The handler's only write is `PutCommand` to the Pricing table keyed by `model` (modelId), so repeated runs converge to the same row. The schedule's retry policy is `maximumRetryAttempts: 3`.
-- **Does NOT clobber overrides.** Override rows have `source: "override"` and the refresher's writes use `source: "pricing-api"` / `"pricing-api-historical"` / `"pricing-api-feature-fallback"`. However, the writer uses `PutCommand` (full-row replace) keyed by modelId — if a refresh produces a row for a modelId that already has an override, the override IS overwritten. Today this is acceptable because admins set overrides specifically for models the API can't price; if the API later returns SKUs for the same modelId, the API value is now authoritative. If you need overrides to survive, add a `ConditionExpression: 'attribute_not_exists(#s) OR #s <> :override'`.
+- **Safe to re-run any time.** The handler writes the Pricing table keyed by `model` (modelId): a `PutCommand` per priced model, plus, for an override the Price List matches exactly, a conditional `UpdateCommand` of its review date. Repeated runs converge to the same row. The schedule's retry policy is `maximumRetryAttempts: 3`.
+- **Does NOT clobber overrides.** Every refresher `PutCommand` carries `ConditionExpression: 'attribute_not_exists(#source) OR #source <> :override'`, so an override row survives even after the API returns SKUs for that model. The only write to an override is the exact-match re-verification above (an `UpdateCommand` of `verifiedAt` and `verifiedAgainst`, conditioned on the row being unchanged since it was read).
 - **Per-token unit conversion is one-way.** `AmazonBedrockFoundationModels` returns prices per `Units` (= 1M tokens); the refresher divides by 1,000,000 via `toPricePer1k(price, 'AmazonBedrockFoundationModels')`. `AmazonBedrock` and `AmazonBedrockService` return per `1K tokens` natively. Don't double-convert.
 - **CRIS → bare-model lookup is the meter's responsibility, not the refresher's.** The refresher writes rows keyed by bare modelId only; the meter strips `us.`/`eu.`/`apac.`/`ap.` regional prefixes at lookup time.
 - **Skip TextUnit and 1KTPMHour SKUs** in the classifier — they're Guardrails and reserved-throughput-per-hour-per-1K-TPM, not token rates. `classifyAmazonBedrockUsage` already gates on `priced.unit === '1K tokens'` for token classification.

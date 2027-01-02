@@ -133,7 +133,9 @@ export const classifyFoundationModelsUsage = (usagetype: string): TokenKind | nu
 
   // Cache variants must match BEFORE plain Input/Output checks because
   // CacheReadInputTokenCount contains "Input" as a substring.
-  if (/CacheRead\w*Token/i.test(usagetype) || /cache[_-]read[_-].*token/i.test(usagetype)) {
+  // GPT-5.5 spells its cache reads `cached_input_tokens_standard`.
+  if (/CacheRead\w*Token/i.test(usagetype) || /cache[_-]read[_-].*token/i.test(usagetype)
+    || /cached[_-]input[_-]tokens?/i.test(usagetype)) {
     return 'cacheRead';
   }
   if (/CacheWrite\w*Token/i.test(usagetype) || /cache[_-]write[_-].*token/i.test(usagetype)) {

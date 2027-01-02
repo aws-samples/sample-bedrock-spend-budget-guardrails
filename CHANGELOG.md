@@ -8,6 +8,15 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [2.7.1] - 2027-01-02
+
+A patch release, by the definitions at the top of this file: dependency security updates. No `bbg:*` key, key schema, route, metric or alarm is added, renamed or removed. Installs that run the project's own `npx cdk` need no operator action; a globally installed `cdk` must be 2.1153.0 or later.
+
+### Security
+
+- Updated the AWS CDK library (`aws-cdk-lib`) to 2.280.1, which bundles `minimatch` 11.0.22, to resolve a moderate advisory in `minimatch`'s pattern cache, where one short crafted pattern could hold about 50 MB of memory and exhaust the Node.js heap. The CDK uses `minimatch` only while it synthesizes and packages a deployment; it is not part of the deployed application. Two other moderate `minimatch` advisories stay open until a CDK release bundles `minimatch` 11.0.25 or later. This CDK library needs CDK CLI 2.1153.0 or later, so the project's `aws-cdk` CLI moves to 2.1153.0; `npx cdk`, as the docs and installer use it, picks that up. If you run a globally installed `cdk` instead, upgrade it to 2.1153.0 or later. No configuration change is needed.
+- Updated `ws` to 8.23.4 to resolve high-severity denial-of-service advisories in its WebSocket frame parsing (an uncaught error, event-loop blocking, retained buffers and unbounded decompression). `ws` comes only from `jsdom`, which the web app's unit tests use; it is not part of a build or a deployment. No configuration or operator action is needed.
+
 ## [2.7.0] - 2027-01-02
 
 A minor release, by the definitions at the top of this file: prices that do not come from the AWS Price List now re-check and heal themselves on every daily pricing refresh, with three new metrics (`PricingRecheckChanged`, `PricingRecheckHeld`, `PricingRecheckUnreadable`) and new `reviewedFacts`, `reviewedBaseline`, `pendingFacts` and `lastPriceChange` fields on pricing rows. No operator action is needed.
@@ -492,7 +501,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.7.0...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.7.1...HEAD
+[2.7.1]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.7.1
 [2.7.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.7.0
 [2.6.1]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.6.1
 [2.6.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.6.0

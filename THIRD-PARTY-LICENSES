@@ -10,7 +10,7 @@ with scripts/gen-third-party-licenses.mjs after dependency changes.
 
 ## License summary
 
-- MIT: 201
+- MIT: 200
 - Apache-2.0: 111
 - BSD-3-Clause: 16
 - ISC: 8
@@ -22,7 +22,7 @@ with scripts/gen-third-party-licenses.mjs after dependency changes.
 - CC0-1.0: 1
 - 0BSD: 1
 
-Total third-party packages: 357
+Total third-party packages: 356
 
 ## Packages
 
@@ -97,11 +97,11 @@ Total third-party packages: 357
 - License: Apache-2.0
 - Source: https://github.com/cdklabs/awscdk-asset-node-proxy-agent
 
-### @aws-cdk/cloud-assembly-api 2.5.0
+### @aws-cdk/cloud-assembly-api 3.2.0
 - License: Apache-2.0
 - Source: https://github.com/aws/aws-cdk-cli
 
-### @aws-cdk/cloud-assembly-schema 55.7.0
+### @aws-cdk/cloud-assembly-schema 56.4.0
 - License: Apache-2.0
 - Source: https://github.com/aws/aws-cdk-cli
 
@@ -481,8 +481,9 @@ Total third-party packages: 357
 - License: MIT
 - Source: formatjs/formatjs
 
-### @isaacs/nonrecursive-glob-match 1.1.0
+### @isaacs/nonrecursive-glob-match 1.1.10
 - License: BlueOak-1.0.0
+- Source: https://github.com/isaacs/nonrecursive-glob-match
 
 ### @jridgewell/sourcemap-codec 1.6.0
 - License: MIT
@@ -772,11 +773,11 @@ Total third-party packages: 357
 - License: Apache-2.0
 - Source: https://github.com/aws-amplify/amplify-js
 
-### aws-cdk 2.1149.0
+### aws-cdk 2.1153.0
 - License: Apache-2.0
 - Source: https://github.com/aws/aws-cdk-cli
 
-### aws-cdk-lib 2.279.0
+### aws-cdk-lib 2.280.1
 - License: Apache-2.0
 - Source: https://github.com/aws/aws-cdk
 
@@ -804,7 +805,7 @@ Total third-party packages: 357
 - License: MIT
 - Source: https://github.com/bowser-js/bowser
 
-### brace-expansion 5.1.4
+### brace-expansion 5.1.6
 - License: MIT
 - Source: https://github.com/juliangruber/brace-expansion
 
@@ -1052,10 +1053,6 @@ Total third-party packages: 357
 - License: MIT
 - Source: https://github.com/jsdom/jsdom
 
-### json-source-map 0.6.1
-- License: MIT
-- Source: https://github.com/epoberezkin/json-source-map
-
 ### jsonfile 6.2.1
 - License: MIT
 - Source: git@github.com:jprichardson/node-jsonfile
@@ -1116,7 +1113,7 @@ Total third-party packages: 357
 - License: MIT
 - Source: https://github.com/thejameskyle/min-indent
 
-### minimatch 11.0.12
+### minimatch 11.0.22
 - License: BlueOak-1.0.0
 - Source: ssh://git@github.com/isaacs/minimatch
 
@@ -1428,7 +1425,7 @@ Total third-party packages: 357
 - License: MIT
 - Source: https://github.com/mafintosh/why-is-node-running
 
-### ws 8.23.1
+### ws 8.23.4
 - License: MIT
 - Source: https://github.com/websockets/ws
 

@@ -1,9 +1,12 @@
 import type { Dimension, DimensionKind, PricingRow } from '../shared/pricing.js';
+import type { Facts, PendingPrice, SourceRead } from './price-recheck.js';
 
 /**
  * Reviewed AWS website fallbacks for prices absent from the commercial Price
  * List. Dates describe verification, not an assertion about historical rates.
- * Never refresh verifiedAt just because the scheduled Lambda ran.
+ * Never refresh verifiedAt just because the scheduled Lambda ran: each run
+ * reads every entry back from its `sourceUrl` (price-recheck.ts), and only a
+ * read that confirms the numbers, or takes new ones, advances it.
  */
 export interface PublishedPricing extends PricingRow {
   sourceUrl: string;
@@ -20,8 +23,9 @@ const tokenDimensions = (rates: Rates): Partial<Record<DimensionKind, Dimension>
       }),
   );
 
-// Every card and the Bedrock pricing page were re-read on this date; no rate
-// changed. Advance it only after the next full review.
+// Every card and the Bedrock pricing page were re-read by hand on this date; no
+// rate changed. The daily refresh re-reads them after this (price-recheck.ts)
+// and keeps its own later date on the row. Advance this one only with a review.
 const DECEMBER_REVIEW = '2026-12-31T00:00:00.000Z';
 /** Multipliers can change on a published date; the refresher evaluates them daily. */
 type TierMultipliers = Record<string, number> | ((now: number) => Record<string, number>);
@@ -89,6 +93,23 @@ export const IMAGE_GENERATION_PRICES: Record<string, number> = {
   'stability.stable-outpaint-v1:0': 0.06,
 };
 
+// Row labels for these services on https://aws.amazon.com/bedrock/pricing/.
+const IMAGE_LABELS: Record<string, string> = {
+  'stability.stable-image-remove-background-v1:0': 'Stable Image Remove Background',
+  'stability.stable-image-erase-object-v1:0': 'Stable Image Erase Object',
+  'stability.stable-image-control-structure-v1:0': 'Stable Image Control Structure',
+  'stability.stable-image-control-sketch-v1:0': 'Stable Image Control Sketch',
+  'stability.stable-image-style-guide-v1:0': 'Stable Image Style Guide',
+  'stability.stable-image-search-replace-v1:0': 'Stable Image Search and Replace',
+  'stability.stable-image-inpaint-v1:0': 'Stable Image Inpaint',
+  'stability.stable-image-search-recolor-v1:0': 'Stable Image Search and Recolor',
+  'stability.stable-style-transfer-v1:0': 'Stable Image Style Transfer',
+  'stability.stable-conservative-upscale-v1:0': 'Stable Image Conservative Upscale',
+  'stability.stable-creative-upscale-v1:0': 'Stable Image Creative upscale',
+  'stability.stable-fast-upscale-v1:0': 'Stable Image Fast Upscale',
+  'stability.stable-outpaint-v1:0': 'Stable Image Outpaint',
+};
+
 /**
  * Reviewed long-context boundaries for models whose rates come from the Price
  * List. The catalog publishes `long_ctx` SKUs without the boundary that turns
@@ -116,10 +137,20 @@ export const contextBoundaryFor = (
   if (published && tier) {
     return { minInputTokens: tier.minInputTokens, sourceUrl: published.sourceUrl, verifiedAt: published.verifiedAt };
   }
-  return CONTEXT_BOUNDARIES[modelId];
+  return rechecked.get(modelId)?.boundary ?? CONTEXT_BOUNDARIES[modelId];
 };
 
+/** What this run bills: the entry as the latest official read left it, else the reviewed code entry. */
 export const publishedPricingFor = (
+  modelId: string, region?: string, now: number = Date.now(),
+): PublishedPricing | undefined => {
+  const live = rechecked.get(modelId)?.entry;
+  if (live && commercialOnly(region)) return live;
+  return reviewedPricingFor(modelId, region, now);
+};
+
+/** The reviewed entry as written in this file, before any automatic re-check. */
+export const reviewedPricingFor = (
   modelId: string, region?: string, now: number = Date.now(),
 ): PublishedPricing | undefined => {
   // This registry reviews commercial pricing. Never export those rates into a
@@ -174,3 +205,53 @@ export const publishedPricingFor = (
     }],
   };
 };
+
+/** The reviewed boundary as written in this file (boundary-only entries). */
+export const reviewedBoundaryFor = (modelId: string) => CONTEXT_BOUNDARIES[modelId];
+
+/** Every model with a reviewed entry or boundary, and where its numbers are published. */
+export const reviewSourceFor = (modelId: string): { url: string; read: SourceRead } | undefined => {
+  const label = IMAGE_LABELS[modelId];
+  if (label) return { url: 'https://aws.amazon.com/bedrock/pricing/', read: { kind: 'row', label } };
+  if (modelId === 'zai.glm-5.3') return { url: 'https://aws.amazon.com/bedrock/pricing/', read: { kind: 'tab', tab: 'GLM 5.3' } };
+  const url = reviewedPricingFor(modelId)?.sourceUrl ?? CONTEXT_BOUNDARIES[modelId]?.sourceUrl;
+  return url ? { url, read: { kind: 'card' } } : undefined;
+};
+/**
+ * Facts this file sets by date (a multiplier that changes on a published day).
+ * The code stays the source for them: a page read never confirms or replaces
+ * them, since a page can lag the date it announces.
+ */
+export const datedFactKeys = (modelId: string): string[] => {
+  const m = OPENAI[modelId]?.serviceTierMultipliers;
+  return typeof m === 'function' ? Object.keys(m(Date.now())).map((k) => `tier.${k}`) : [];
+};
+export const reviewedModelIds = (): string[] => [...new Set([
+  ...Object.keys(IMAGE_GENERATION_PRICES), 'zai.glm-5.3', 'moonshotai.kimi-k3.1', 'moonshotai.kimi-k3.2-flash',
+  ...Object.keys(OPENAI), ...Object.keys(CONTEXT_BOUNDARIES),
+])];
+
+/** Review state the refresher keeps on a pricing row between runs. */
+export interface ReviewState {
+  /** The numbers the row bills, as last confirmed or taken from the source. */
+  reviewedFacts: Facts;
+  /** The numbers this file had when `reviewedFacts` was written. When a code review changes them, the code wins. */
+  reviewedBaseline: Facts;
+  /** A fall past the guard, waiting for a second read. */
+  pendingFacts?: PendingPrice;
+  /** Set when the review date came from an automatic read, not from this file. */
+  verifiedAgainst?: 'aws-website';
+}
+interface Rechecked {
+  entry?: PublishedPricing;
+  boundary?: { minInputTokens: number; sourceUrl: string; verifiedAt: string };
+  state?: ReviewState;
+  /** This run's read of the model's AWS page, for an operator override the Price List cannot check. */
+  page?: { url: string; facts: Facts | undefined };
+}
+// One refresher run's re-check results. Reset at the start of every run.
+const rechecked = new Map<string, Rechecked>();
+export const setRechecked = (modelId: string, value: Rechecked): void => { rechecked.set(modelId, value); };
+export const clearRechecked = (): void => { rechecked.clear(); };
+export const reviewStateFor = (modelId: string): ReviewState | undefined => rechecked.get(modelId)?.state;
+export const pageReadFor = (modelId: string): Rechecked['page'] => rechecked.get(modelId)?.page;

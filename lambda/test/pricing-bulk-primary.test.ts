@@ -142,6 +142,12 @@ const FM_SKUS = [
   },
 ];
 
+// No network: the daily re-check of reviewed prices reads no AWS page here,
+// so every reviewed entry keeps the rates and review date written in code.
+vi.mock('../src/pricing-refresher/source-page.js', () => ({
+  fetchSourcePage: vi.fn(async () => { throw new Error('no network in tests'); }),
+}));
+
 vi.mock('../src/pricing-refresher/bulk-offer.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../src/pricing-refresher/bulk-offer.js')>();
   return {
@@ -384,6 +390,7 @@ describe('pricing-refresher — bulk-primary contract', () => {
     const override = (model: string, input: number, read: number, output: number,
       long: [number, number, number]) => ({
       model, source: 'override', fetchedAt: '2026-07-30T20:29:06.400Z', verifiedAt: '2026-10-11T12:22:27.055Z',
+      displayName: `${model} (operator)`, provider: 'OpenAI (operator)',
       inputPer1k: input, outputPer1k: output, cacheReadPer1k: read,
       dimensions: { inputTokens: d(input), cacheReadTokens: d(read), outputTokens: d(output) },
       contextTiers: [{ minInputTokens: 272001,
@@ -406,7 +413,9 @@ describe('pricing-refresher — bulk-primary contract', () => {
         { modelId: 'moonshotai.kimi-k3.2-flash', modelName: 'Kimi K3.2 Flash', providerName: 'Moonshot AI' },
       ] });
       ddbSendMock.mockImplementation(async (c) => {
-        if (c._kind === 'PutCommand' && rows[c.input.Item.model]) {
+        // The refresher's own write never replaces an override.
+        if (c._kind === 'PutCommand' && rows[c.input.Item.model]
+          && String(c.input.ConditionExpression).includes('<> :override')) {
           throw Object.assign(new Error('operator override'), { name: 'ConditionalCheckFailedException' });
         }
         if (c._kind === 'GetCommand') return { Item: rows[c.input.Key.model] };
@@ -416,6 +425,11 @@ describe('pricing-refresher — bulk-primary contract', () => {
       expect(out.gaps).toEqual([]);
       return ddbSendMock.mock.calls.filter(([c]) => c._kind === 'UpdateCommand').map(([c]) => c.input);
     };
+    // Writes that replace an override's rates: conditioned on the same override row.
+    const healPuts = (model: string) => ddbSendMock.mock.calls
+      .filter(([c]) => c._kind === 'PutCommand' && c.input.Item.model === model
+        && String(c.input.ConditionExpression).startsWith('#source = :override AND'))
+      .map(([c]) => c.input);
 
     it('stamps only verifiedAt on an override the catalog matches exactly', async () => {
       const updates = (await run()).filter((u) => u.Key.model === 'openai.gpt-5.4');
@@ -433,21 +447,83 @@ describe('pricing-refresher — bulk-primary contract', () => {
       expect(JSON.stringify(u)).not.toMatch(/dimensions|Per1k|contextTiers/);
     });
 
-    it('leaves an override alone when its rates differ from the catalog', async () => {
-      expect((await run()).filter((u) => u.Key.model === 'openai.gpt-5.5')).toEqual([]);
+    it('takes the Price List rate when it is above the override, and records old and new', async () => {
+      await run();
+      const puts = healPuts('openai.gpt-5.5');
+      expect(puts).toHaveLength(1);
+      const [p] = puts;
+      // Still the operator's row, now at the catalog's $5.50 per 1M input.
+      expect(p.Item.source).toBe('override');
+      expect(p.Item.displayName).toBe('openai.gpt-5.5 (operator)');
+      expect(p.Item.provider).toBe('OpenAI (operator)');
+      expect(p.Item.dimensions.inputTokens.pricePerUnit).toBeCloseTo(0.0055, 12);
+      expect(p.Item.dimensions.outputTokens.pricePerUnit).toBeCloseTo(0.033, 12);
+      expect(p.Item.verifiedAgainst).toBe('aws-price-list');
+      expect(Date.parse(p.Item.verifiedAt)).toBeGreaterThan(Date.parse('2026-12-31T00:00:00Z'));
+      expect(p.Item.lastPriceChange.source).toBe('aws-price-list');
+      expect(p.Item.lastPriceChange.changes).toContainEqual({ key: 'us-east-1.base.inputTokens', old: 0.005, new: 0.0055 });
+      // Only over the same override row the refresher compared.
+      expect(p.ExpressionAttributeValues[':fetchedAt']).toBe('2026-07-30T20:29:06.400Z');
+      expect(p.ExpressionAttributeValues[':verifiedAt']).toBe('2026-10-11T12:22:27.055Z');
     });
 
-    it.each([
-      // The meter bills a legacy cache-write rate the catalog does not have.
-      ['a legacy rate field', { cacheWritePer1k: 0.5 }],
-      // The catalog cannot confirm a rate for a region it does not price.
-      ['a rate for a region the catalog does not price',
-        { regionDimensions: { 'eu-west-1': { inputTokens: d(0.009) } } }],
-    ])('leaves an override alone when it carries %s', async (_, extra) => {
+    it('holds a Price List rate far below the override until a second scheduled read agrees', async () => {
+      const base = rows['openai.gpt-5.5'];
+      // Twice the catalog's rates: the catalog reads as a 50% cut, past the guard.
+      rows['openai.gpt-5.5'] = override('openai.gpt-5.5', 0.011, 0.0011, 0.066, [0.022, 0.0022, 0.099]);
+      try {
+        const held = (await run()).filter((u) => u.Key.model === 'openai.gpt-5.5');
+        expect(held).toHaveLength(1);
+        expect(held[0].UpdateExpression).toBe('SET pendingFacts = :pending');
+        expect(healPuts('openai.gpt-5.5')).toEqual([]);
+        const pending = held[0].ExpressionAttributeValues[':pending'];
+        expect(pending.facts['us-east-1.base.inputTokens']).toBeCloseTo(0.0055, 12);
+        // The next daily run reads the same price: it lands.
+        ddbSendMock.mockClear();
+        rows['openai.gpt-5.5'] = { ...rows['openai.gpt-5.5'],
+          pendingFacts: { ...pending, seenAt: new Date(Date.now() - 13 * 3600_000).toISOString() } };
+        await run();
+        const [p] = healPuts('openai.gpt-5.5');
+        expect(p.Item.dimensions.inputTokens.pricePerUnit).toBeCloseTo(0.0055, 12);
+        expect(p.Item.pendingFacts).toBeUndefined();
+      } finally {
+        rows['openai.gpt-5.5'] = base;
+      }
+    });
+
+    it('holds an override whose billed rate the Price List drops', async () => {
       const base = rows['openai.gpt-5.4'];
-      rows['openai.gpt-5.4'] = { ...base, ...extra };
+      // The meter bills a legacy cache-write rate the catalog does not have: a fall to $0.
+      rows['openai.gpt-5.4'] = { ...base, cacheWritePer1k: 0.5 };
+      try {
+        const updates = (await run()).filter((u) => u.Key.model === 'openai.gpt-5.4');
+        expect(updates.map((u) => u.UpdateExpression)).toEqual(['SET pendingFacts = :pending']);
+        expect(healPuts('openai.gpt-5.4')).toEqual([]);
+      } finally {
+        rows['openai.gpt-5.4'] = base;
+      }
+    });
+
+    it('stamps only verifiedAt when the Price List shows the same prices under another unit spelling', async () => {
+      const base = rows['openai.gpt-5.4'];
+      const dims = base.dimensions as Record<string, { pricePerUnit: number }>;
+      rows['openai.gpt-5.4'] = { ...base, dimensions: Object.fromEntries(Object.entries(dims)
+        .map(([k, v]) => [k, { unit: '1k tokens', pricePerUnit: v.pricePerUnit }])) };
+      try {
+        const updates = (await run()).filter((u) => u.Key.model === 'openai.gpt-5.4');
+        expect(updates.map((u) => u.UpdateExpression)).toEqual(['SET verifiedAt = :now, verifiedAgainst = :source']);
+        expect(healPuts('openai.gpt-5.4')).toEqual([]);
+      } finally {
+        rows['openai.gpt-5.4'] = base;
+      }
+    });
+
+    it('leaves an override alone when it carries a rate for a region the catalog does not price', async () => {
+      const base = rows['openai.gpt-5.4'];
+      rows['openai.gpt-5.4'] = { ...base, regionDimensions: { 'eu-west-1': { inputTokens: d(0.009) } } };
       try {
         expect((await run()).filter((u) => u.Key.model === 'openai.gpt-5.4')).toEqual([]);
+        expect(healPuts('openai.gpt-5.4')).toEqual([]);
       } finally {
         rows['openai.gpt-5.4'] = base;
       }

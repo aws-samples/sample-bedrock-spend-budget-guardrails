@@ -49,6 +49,10 @@ vi.mock('../src/pricing-refresher/bulk-offer.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../src/pricing-refresher/bulk-offer.js')>();
   return { ...real, loadRegionOfferSkus: vi.fn(async () => []) };
 });
+// No network for the daily re-check of reviewed prices either.
+vi.mock('../src/pricing-refresher/source-page.js', () => ({
+  fetchSourcePage: vi.fn(async () => { throw new Error('no network in tests'); }),
+}));
 
 vi.mock('@aws-sdk/client-dynamodb', () => ({
   DynamoDBClient: vi.fn().mockImplementation(function () { return {}; }),

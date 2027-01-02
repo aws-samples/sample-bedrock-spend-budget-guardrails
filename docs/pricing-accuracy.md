@@ -1,6 +1,6 @@
 # Pricing coverage and historical corrections
 
-BBG prefers AWS Price List data. When commercial SKUs are absent, the refresher uses reviewed AWS website rates in `lambda/src/pricing-refresher/published-pricing.ts`. Each fallback carries a source URL and `verifiedAt`; scheduled refreshes do not advance that review date. Operator overrides are preserved.
+BBG prefers AWS Price List data. When commercial SKUs are absent, the refresher uses reviewed AWS website rates in `lambda/src/pricing-refresher/published-pricing.ts`. Each fallback carries a source URL and `verifiedAt`. Each daily refresh reads every fallback back from its source URL: the same numbers advance `verifiedAt`, a different price bills from that run (a fall below 60% of the last good price waits for a second scheduled read), and an unreadable page keeps the last good price without advancing `verifiedAt`. Operator overrides are re-checked the same way against the live Price List, or against their model's reviewed AWS page when the Price List cannot check them, and are never deleted. A multiplier the code sets by date always comes from the code. See the [PricingFallbackAge runbook](runbooks/alarms/pricing-fallback-age.md).
 
 ## Rates and usage
 
@@ -25,7 +25,8 @@ Application metrics use `service=bbg, stage=<stage>`. Update custom dashboards t
 |---|---|
 | `PricingGapCount` | One daily gauge, including zero, for models unresolved by API or reviewed website fallback |
 | `PricingRefreshAge` | Age of the oldest live automatically refreshed row |
-| `PricingFallbackAge` | Age of the oldest live website review, manual override, or reviewed catalog-tier metadata; alarm after 30 days. An override the live Price List matches exactly is re-verified on each refresh |
+| `PricingFallbackAge` | Age of the oldest live website price, manual override, or reviewed catalog-tier metadata since its source last confirmed it; alarm after 30 days. Each refresh re-checks them, so the alarm means a source could not be read or confirm the price for 30 days |
+| `PricingRecheckChanged`, `PricingRecheckHeld`, `PricingRecheckUnreadable` | Per refresh: reviewed prices or overrides that took a new price, that hold a fall past the guard, or whose source could not be read |
 | `UnpricedInvocations` | Committed primary invocations with wholly or partially missing rates; profile/lens updates do not duplicate the count |
 | `MeterUsageMissing` | Invocation metadata with no supported counters; explicit failures without usage and zero streaming-start records are excluded |
 | `ReconciliationUnattributedSpend` | CUR dollars without caller identity, including models whose account-level totals reconcile |

@@ -7,7 +7,15 @@ import {
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, GetCommand, PutCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { dimensionsOf, type Dimension, type DimensionKind, type PricingRow } from '../shared/pricing.js';
-import { contextBoundaryFor, publishedPricingFor } from './published-pricing.js';
+import {
+  clearRechecked, contextBoundaryFor, datedFactKeys, pageReadFor, publishedPricingFor, reviewedBoundaryFor,
+  reviewedModelIds, reviewedPricingFor, reviewSourceFor, reviewStateFor, setRechecked,
+} from './published-pricing.js';
+import {
+  applyFacts, decide, type Facts, factsOf, isFacts, isPending, type PendingPrice, type RecheckDecision, readFacts,
+  type ReviewedShape, sameFacts, withoutKeys,
+} from './price-recheck.js';
+import { fetchSourcePage } from './source-page.js';
 import { logger, metrics, MetricUnit } from '../shared/powertools.js';
 import { getConfiguredMemoryMb, recordSelfCost } from '../shared/self-cost.js';
 import {
@@ -836,6 +844,135 @@ const sameModes = (a: Record<string, Dims> | undefined, b: Record<string, Dims> 
 const modesOf = (routing: PriceRow['routing']): Record<string, Dims> =>
   Object.fromEntries(Object.entries(routing ?? {}).map(([m, bucket]) => [m, bucket.dimensions]));
 
+const logDecision = (modelId: string, source: string, d: RecheckDecision, at: string): void => {
+  if (d.outcome === 'verified') return;
+  metrics.addMetric(`PricingRecheck${d.outcome[0].toUpperCase()}${d.outcome.slice(1)}`, MetricUnit.Count, 1);
+  const changes = d.changes.map(({ key, from, to }) => ({ key, old: from, new: to }));
+  if (d.outcome === 'changed') {
+    logger.warn('Price changed at its official source; now billing the new price', { modelId, source, at, changes });
+  } else if (d.outcome === 'held') {
+    logger.warn('Price fell past the guard at its official source; billing the higher price until a second read agrees',
+      { modelId, source, at, changes, firstSeenAt: d.pending?.seenAt });
+  } else {
+    logger.warn('Price could not be read at its official source; keeping the last good price', { modelId, source, at });
+  }
+};
+
+/**
+ * Reads every reviewed price of a listed model back from its official AWS page
+ * and decides what this run bills (price-recheck.ts). The last good price is
+ * the pricing row's own `reviewedFacts` when an automatic read is newer than
+ * this file's review, else the entry in published-pricing.ts.
+ */
+export const recheckReviewedPrices = async (liveModelIds: Iterable<string>, now: string): Promise<void> => {
+  clearRechecked();
+  const live = new Set(liveModelIds);
+  const pages = new Map<string, Promise<string>>();
+  const page = (url: string): Promise<string> => {
+    if (!pages.has(url)) pages.set(url, fetchSourcePage(url));
+    return pages.get(url)!;
+  };
+  await Promise.all(reviewedModelIds().filter((id) => live.has(id)).map(async (modelId) => {
+    try {
+      await recheckOne(modelId, now, page);
+    } catch (err) {
+      // One model's re-check never stops the refresh: that model bills its code entry.
+      logger.warn('Price re-check failed; billing the reviewed code entry', { modelId, err: (err as Error).message });
+    }
+  }));
+};
+
+const recheckOne = async (modelId: string, now: string, page: (url: string) => Promise<string>): Promise<void> => {
+  const source = reviewSourceFor(modelId);
+  const entry = reviewedPricingFor(modelId, 'us-east-1', Date.parse(now));
+  const boundary = entry ? undefined : reviewedBoundaryFor(modelId);
+  if (!source || (!entry && !boundary)) return;
+  const dated = datedFactKeys(modelId);
+  const baseline = withoutKeys(entry ? factsOf(entry) : { boundary: boundary!.minInputTokens }, dated);
+  const baselineAt = (entry ?? boundary)!.verifiedAt;
+  let row: Record<string, unknown> | undefined;
+  try {
+    row = (await ddb.send(new GetCommand({ TableName: PRICING_TABLE, Key: { model: modelId }, ConsistentRead: true }))).Item;
+  } catch (err) {
+    logger.warn('Could not read the pricing row before the price re-check', { modelId, err: (err as Error).message });
+  }
+  const readPage = async (wanted: readonly string[]): Promise<Facts | undefined> => {
+    try {
+      return readFacts(await page(source.url), source.read, wanted);
+    } catch (err) {
+      logger.warn('Official price page could not be fetched', { modelId, url: source.url, err: (err as Error).message });
+      return undefined;
+    }
+  };
+  // An override is what bills: read its numbers for reverifyOverride, and make no code-entry decision.
+  if (row?.source === 'override') {
+    const own = Object.keys(withoutKeys(pageFactsOf(row as PricingRow) ?? {}, dated));
+    if (own.length > 0) setRechecked(modelId, { page: { url: source.url, facts: await readPage(own) } });
+    return;
+  }
+  // The row's last read counts only while the code still has the numbers it was read against.
+  const kept = row && isFacts(row.reviewedFacts) && isFacts(row.reviewedBaseline)
+    && sameFacts(row.reviewedBaseline, baseline) ? row.reviewedFacts : undefined;
+  const sameShape = !!kept && Object.keys(kept).sort().join() === Object.keys(baseline).sort().join();
+  const last = sameShape && Date.parse(String(row!.verifiedAt)) >= Date.parse(baselineAt)
+    ? { facts: kept!, verifiedAt: String(row!.verifiedAt) } : { facts: baseline, verifiedAt: baselineAt };
+  const read = await readPage(Object.keys(baseline));
+  const d = decide(last, read, sameShape && isPending(row!.pendingFacts) ? row!.pendingFacts : undefined, now);
+  logDecision(modelId, source.url, d, now);
+  setRechecked(modelId, {
+    ...(entry ? { entry: { ...applyFacts(entry, d.facts), verifiedAt: d.verifiedAt } } : {}),
+    ...(boundary ? { boundary: { ...boundary, minInputTokens: d.facts.boundary, verifiedAt: d.verifiedAt } } : {}),
+    state: {
+      reviewedFacts: d.facts,
+      reviewedBaseline: baseline,
+      ...(d.pending ? { pendingFacts: d.pending } : {}),
+      ...(d.verifiedAt !== baselineAt ? { verifiedAgainst: 'aws-website' as const } : {}),
+    },
+  });
+};
+
+const PAGE_KINDS = new Set(['inputTokens', 'cacheWriteTokens', 'cacheReadTokens', 'outputTokens', 'outputImages']);
+const pageCovers = (dims: Dims | undefined): boolean => Object.keys(dims ?? {}).every((k) => PAGE_KINDS.has(k));
+/**
+ * An override's billed numbers in the keys its AWS page prints, or undefined
+ * when the page cannot describe all of them: a regional rate that differs from
+ * the base rate, a routing mode other than Global, more than one context tier,
+ * a billing dimension the page reader does not know, or video pricing.
+ */
+export const pageFactsOf = (row: PricingRow): Facts | undefined => {
+  const tiers = row.contextTiers ?? [];
+  if (row.videoOutputPricing || tiers.length > 1) return undefined;
+  const tier = tiers[0];
+  const routes = [row.routingDimensions, tier?.routingDimensions];
+  if (routes.some((r) => Object.keys(r ?? {}).some((m) => m !== 'global'))) return undefined;
+  const base = dimensionsOf(row, '');
+  if (![base, row.routingDimensions?.global, tier?.dimensions, tier?.routingDimensions?.global].every(pageCovers)) return undefined;
+  const regions = [row.regionDimensions, row.regionRates, tier?.regionDimensions].flatMap((m) => Object.keys(m ?? {}));
+  const uniform = regions.every((region) => sameDims(dimensionsOf(row, region), base)
+    && (!tier || sameDims({ ...tier.dimensions, ...tier.regionDimensions?.[region] }, tier.dimensions)));
+  if (!uniform) return undefined;
+  const facts = factsOf({ ...(row as ReviewedShape), dimensions: base });
+  return Object.keys(facts).length > 0 ? facts : undefined;
+};
+
+/**
+ * The metered regions where the Price List can confirm or replace an
+ * override, or undefined when it cannot: no region priced wholly from the
+ * Price List, a regional rate for a region it does not price, or rates it
+ * does not carry (service-tier multipliers, video variants).
+ */
+export const catalogCanCheck = (row: PricingRow, regional: RegionalPricing): string[] | undefined => {
+  if (row.serviceTierMultipliers || row.videoOutputPricing) return undefined;
+  const priced = Object.entries(regional)
+    .filter(([, r]) => Object.keys(r.dimensions).length > 0 && !r.websiteFallback).map(([region]) => region);
+  if (priced.length === 0) return undefined;
+  // A regional rate the Price List cannot see is unverified: never stamp over it.
+  const pricedRegions = new Set(priced);
+  const regionKeys = [row.regionDimensions, row.regionRates, ...(row.contextTiers ?? []).map((t) => t.regionDimensions)]
+    .flatMap((byRegion) => Object.keys(byRegion ?? {}));
+  return regionKeys.some((region) => !pricedRegions.has(region)) ? undefined : priced;
+};
+
 /**
  * True when the live Price List prices a model at exactly an override's rates
  * (base, region, routing and context tiers) in every metered region where it
@@ -845,17 +982,10 @@ const modesOf = (routing: PriceRow['routing']): Record<string, Dims> =>
  * variants) never match.
  */
 export const overrideMatchesCatalog = (row: PricingRow, regional: RegionalPricing): boolean => {
-  if (row.serviceTierMultipliers || row.videoOutputPricing) return false;
-  const priced = Object.entries(regional)
-    .filter(([, r]) => Object.keys(r.dimensions).length > 0 && !r.websiteFallback);
-  if (priced.length === 0) return false;
-  // A regional rate the Price List cannot see is unverified: never stamp over it.
-  const pricedRegions = new Set(priced.map(([region]) => region));
+  const regions = catalogCanCheck(row, regional);
+  if (!regions) return false;
   const tiers = row.contextTiers ?? [];
-  const regionKeys = [row.regionDimensions, row.regionRates, ...tiers.map((t) => t.regionDimensions)]
-    .flatMap((byRegion) => Object.keys(byRegion ?? {}));
-  if (regionKeys.some((region) => !pricedRegions.has(region))) return false;
-  return priced.every(([region, r]) => {
+  return regions.map((region) => [region, regional[region]] as const).every(([region, r]) => {
     // Compare what the meter bills: base, regional and legacy fields merged.
     if (!sameDims(dimensionsOf(row, region), r.dimensions)) return false;
     if (!sameModes(row.routingDimensions, modesOf(r.routing))) return false;
@@ -869,37 +999,207 @@ export const overrideMatchesCatalog = (row: PricingRow, regional: RegionalPricin
   });
 };
 
+/** What the meter bills, per Price List region, as flat facts keyed region.mode.kind. */
+const billedFacts = (row: PricingRow, regions: readonly string[]): Facts => {
+  const facts: Facts = {};
+  const put = (prefix: string, dims: Dims | undefined): void => {
+    for (const [kind, dim] of Object.entries(dims ?? {})) if (dim) facts[`${prefix}.${kind}`] = Number(dim.pricePerUnit);
+  };
+  for (const region of regions) {
+    put(`${region}.base`, dimensionsOf(row, region));
+    for (const [mode, dims] of Object.entries(row.routingDimensions ?? {})) put(`${region}.${mode}`, dims);
+    for (const t of row.contextTiers ?? []) {
+      put(`${region}.t${t.minInputTokens}.base`, { ...t.dimensions, ...t.regionDimensions?.[region] });
+      for (const [mode, dims] of Object.entries(t.routingDimensions ?? {})) put(`${region}.t${t.minInputTokens}.${mode}`, dims);
+    }
+  }
+  return facts;
+};
+/** The Price List's rates in the same keys as billedFacts. */
+const catalogFacts = (regional: RegionalPricing, regions: readonly string[]): Facts => {
+  const facts: Facts = {};
+  const put = (prefix: string, dims: Dims | undefined): void => {
+    for (const [kind, dim] of Object.entries(dims ?? {})) if (dim) facts[`${prefix}.${kind}`] = Number(dim.pricePerUnit);
+  };
+  for (const region of regions) {
+    const r = regional[region];
+    put(`${region}.base`, r.dimensions);
+    for (const [mode, bucket] of Object.entries(r.routing ?? {})) put(`${region}.${mode}`, bucket.dimensions);
+    for (const [min, t] of Object.entries(r.contextTiers ?? {})) {
+      put(`${region}.t${min}.base`, t.dimensions);
+      for (const [mode, bucket] of Object.entries(t.routing ?? {})) put(`${region}.t${min}.${mode}`, bucket.dimensions);
+    }
+  }
+  return facts;
+};
+
+const LEGACY_FIELDS = {
+  inputPer1k: 'inputTokens', outputPer1k: 'outputTokens', cacheReadPer1k: 'cacheReadTokens', cacheWritePer1k: 'cacheWriteTokens',
+} as const;
+
 /**
- * An operator override is never rewritten or deleted here. When the live Price
- * List prices its model at exactly its rates, this run counts as a review:
- * only `verifiedAt` (and `verifiedAgainst`) advance, so PricingFallbackAge
- * measures a real check. A mismatch, or a model the Price List does not
- * price, leaves the override to age until an operator reviews it.
+ * An override the Price List cannot check, re-checked against the AWS page
+ * this run read for its model (recheckReviewedPrices). Same outcomes as the
+ * Price List check: same prices stamp `verifiedAt`; a change takes the page's
+ * numbers on the operator's own row and is logged and kept in
+ * `lastPriceChange`; a fall past the guard waits for a second read; an
+ * unreadable page changes nothing, so `PricingFallbackAge` alarms only after a
+ * long run of failed reads. An override with no AWS page, or with rates the
+ * page cannot describe (pageFactsOf), is left to age.
  */
-const reverifyOverride = async (modelId: string, regional: RegionalPricing): Promise<void> => {
+interface OverrideWrites {
+  stamp: (against: 'aws-website') => Promise<void>;
+  update: (expression: string, values: Record<string, unknown>) => Promise<void>;
+  put: (item: Record<string, unknown>) => Promise<void>;
+}
+const reverifyOverrideFromPage = async (
+  modelId: string, Item: Record<string, unknown>, now: string, pending: PendingPrice | undefined,
+  { stamp, update, put }: OverrideWrites,
+): Promise<void> => {
+  const row = Item as PricingRow;
+  const own = pageFactsOf(row);
+  const read = pageReadFor(modelId);
+  if (!own || !read) {
+    logger.info('Operator override cannot be checked against the Price List or its AWS page; left to age', { modelId });
+    return;
+  }
+  const d = decide({ facts: withoutKeys(own, datedFactKeys(modelId)), verifiedAt: String(Item.verifiedAt ?? '') },
+    read.facts, pending, now);
+  logDecision(modelId, read.url, d, now);
+  if (d.outcome === 'verified') return stamp('aws-website');
+  if (d.outcome === 'held') return update('SET pendingFacts = :pending', { ':pending': d.pending });
+  if (d.outcome === 'unreadable') return;
+  // The operator's row at the page's numbers. Regional copies equal the base
+  // rates (pageFactsOf), so they are dropped rather than left stale.
+  const { pendingFacts: _pending, regionDimensions: _regional, regionRates: _rates, ...rest } = Item;
+  void _pending; void _regional; void _rates;
+  const healed = applyFacts({ ...(rest as ReviewedShape), dimensions: dimensionsOf(row, '') }, d.facts);
+  const legacy = Object.fromEntries(Object.entries(LEGACY_FIELDS)
+    .filter(([field]) => Item[field] !== undefined)
+    .map(([field, kind]) => [field, healed.dimensions?.[kind]?.pricePerUnit]));
+  await put({
+    ...healed,
+    ...legacy,
+    ...(healed.contextTiers ? { contextTiers: (healed.contextTiers as NonNullable<PricingRow['contextTiers']>)
+      .map(({ regionDimensions: _r, ...t }) => t) } : {}),
+    source: 'override',
+    verifiedAt: now,
+    verifiedAgainst: 'aws-website',
+    lastPriceChange: { at: now, source: read.url, changes: d.changes.map(({ key, from, to }) => ({ key, old: from, new: to })) },
+  });
+};
+
+/**
+ * An operator override is re-checked against the live Price List on every
+ * refresh, and never deleted. When the Price List prices its model at exactly
+ * its rates, only `verifiedAt` (and `verifiedAgainst`) advance. When the Price
+ * List prices it differently, the override takes the Price List's rates (the
+ * row stays an override and keeps its notes), and the old and new rates are
+ * logged and kept in `lastPriceChange`. A fall past the guard in
+ * price-recheck.ts waits for a second scheduled read. An override the Price
+ * List cannot check (see catalogCanCheck) is checked against its model's AWS
+ * page instead (reverifyOverrideFromPage). Every write is conditioned on the
+ * row still being the override the refresher read, so an operator save in
+ * between wins.
+ */
+const reverifyOverride = async (
+  modelId: string, regional: RegionalPricing, catalogItem: Record<string, unknown>,
+): Promise<void> => {
   try {
     const { Item } = await ddb.send(new GetCommand({ TableName: PRICING_TABLE, Key: { model: modelId }, ConsistentRead: true }));
     if (!Item || Item.source !== 'override') return;
-    if (!overrideMatchesCatalog(Item as PricingRow, regional)) {
-      logger.info('Operator override differs from the Price List; left to age', { modelId });
-      return;
-    }
-    // Only the exact row compared above: an operator save in between wins.
     const unchanged = (attr: 'fetchedAt' | 'verifiedAt'): string =>
       Item[attr] === undefined ? `attribute_not_exists(${attr})` : `${attr} = :${attr}`;
-    await ddb.send(new UpdateCommand({
-      TableName: PRICING_TABLE,
-      Key: { model: modelId },
-      UpdateExpression: 'SET verifiedAt = :now, verifiedAgainst = :source',
+    const sameRow = {
       ConditionExpression: `#source = :override AND ${unchanged('fetchedAt')} AND ${unchanged('verifiedAt')}`,
       ExpressionAttributeNames: { '#source': 'source' },
-      ExpressionAttributeValues: {
-        ':now': new Date().toISOString(), ':source': 'aws-price-list', ':override': 'override',
+      values: {
+        ':override': 'override',
         ...(Item.fetchedAt === undefined ? {} : { ':fetchedAt': Item.fetchedAt }),
         ...(Item.verifiedAt === undefined ? {} : { ':verifiedAt': Item.verifiedAt }),
       },
+    };
+    const now = new Date().toISOString();
+    const update = async (UpdateExpression: string, values: Record<string, unknown>): Promise<void> => {
+      await ddb.send(new UpdateCommand({
+        TableName: PRICING_TABLE,
+        Key: { model: modelId },
+        UpdateExpression,
+        ConditionExpression: sameRow.ConditionExpression,
+        ExpressionAttributeNames: sameRow.ExpressionAttributeNames,
+        ExpressionAttributeValues: { ...values, ...sameRow.values },
+      }));
+    };
+    // Same prices: only the review date moves (and a pending fall is dropped).
+    const stamp = (against: 'aws-price-list' | 'aws-website'): Promise<void> => update(
+      `SET verifiedAt = :now, verifiedAgainst = :source${Item.pendingFacts === undefined ? '' : ' REMOVE pendingFacts'}`,
+      { ':now': now, ':source': against },
+    );
+    const put = async (item: Record<string, unknown>): Promise<void> => {
+      await ddb.send(new PutCommand({
+        TableName: PRICING_TABLE,
+        Item: item,
+        ConditionExpression: sameRow.ConditionExpression,
+        ExpressionAttributeNames: sameRow.ExpressionAttributeNames,
+        ExpressionAttributeValues: sameRow.values,
+      }));
+    };
+    const pending = isPending(Item.pendingFacts) ? Item.pendingFacts : undefined;
+    if (overrideMatchesCatalog(Item as PricingRow, regional)) {
+      await stamp('aws-price-list');
+      logger.info('Operator override matches the Price List; re-verified', { modelId });
+      return;
+    }
+    const regions = catalogCanCheck(Item as PricingRow, regional);
+    if (!regions) {
+      await reverifyOverrideFromPage(modelId, Item, now, pending, { stamp, update, put });
+      return;
+    }
+    const d = decide(
+      { facts: billedFacts(Item as PricingRow, regions), verifiedAt: String(Item.verifiedAt ?? '') },
+      catalogFacts(regional, regions), pending, now, 'zero',
+    );
+    logDecision(modelId, 'aws-price-list', d, now);
+    if (d.outcome === 'verified') {
+      await stamp('aws-price-list');
+      return;
+    }
+    if (d.outcome === 'held') {
+      await update('SET pendingFacts = :pending', { ':pending': d.pending });
+      return;
+    }
+    if (d.outcome === 'unreadable') return;
+    // The Price List's row, kept an override with the operator's notes. Only
+    // Price List regions carry regional rates, so the next run can check it
+    // again (a website-priced region would make it uncheckable).
+    const { pendingFacts: _reviewPending, reviewedFacts: _reviewFacts, ...catalogRow } = catalogItem;
+    void _reviewPending; void _reviewFacts;
+    const checked = new Set(regions);
+    const only = <T>(byRegion: Record<string, T> | undefined): Record<string, T> | undefined =>
+      byRegion && Object.fromEntries(Object.entries(byRegion).filter(([region]) => checked.has(region)));
+    const row = catalogRow as PricingRow;
+    await ddb.send(new PutCommand({
+      TableName: PRICING_TABLE,
+      Item: {
+        ...catalogRow,
+        regionDimensions: only(row.regionDimensions),
+        regionRates: only(row.regionRates),
+        ...(row.contextTiers ? { contextTiers: row.contextTiers.map((t) => ({ ...t, regionDimensions: only(t.regionDimensions) })) } : {}),
+        source: 'override',
+        displayName: Item.displayName ?? catalogRow.displayName,
+        provider: Item.provider ?? catalogRow.provider,
+        notes: Item.notes,
+        verifiedAt: now,
+        verifiedAgainst: 'aws-price-list',
+        lastPriceChange: {
+          at: now, source: 'aws-price-list',
+          changes: d.changes.map(({ key, from, to }) => ({ key, old: from, new: to })),
+        },
+      },
+      ConditionExpression: sameRow.ConditionExpression,
+      ExpressionAttributeNames: sameRow.ExpressionAttributeNames,
+      ExpressionAttributeValues: sameRow.values,
     }));
-    logger.info('Operator override matches the Price List; re-verified', { modelId });
   } catch (err) {
     // A review is optional: never fail the refresh over it.
     if ((err as Error).name === 'ConditionalCheckFailedException') {
@@ -987,11 +1287,7 @@ const writePricingRow = async (
     }
   }
 
-  try {
-    await ddb.send(
-    new PutCommand({
-      TableName: PRICING_TABLE,
-      Item: {
+  const item: Record<string, unknown> = {
         model: modelId,
         displayName: modelName,
         provider: providerName,
@@ -1021,25 +1317,30 @@ const writePricingRow = async (
         ...(published && (usesWebsite || contextTiers.size || published.serviceTierMultipliers) ? {
           sourceUrl: published.sourceUrl,
           verifiedAt: published.verifiedAt,
+          ...reviewStateFor(modelId),
         } : !published && contextTiers.size && reviewedBoundary ? {
           sourceUrl: reviewedBoundary.sourceUrl,
           verifiedAt: reviewedBoundary.verifiedAt,
+          ...reviewStateFor(modelId),
         } : {}),
         ...(published?.serviceTierMultipliers ? { serviceTierMultipliers: published.serviceTierMultipliers }
           : modelId === 'xai.grok-4.6' ? { serviceTierMultipliers: { priority: 1.75, flex: 0.5 } } : {}),
         notes,
         currency: 'USD',
         fetchedAt: new Date().toISOString(),
-      },
+  };
+  try {
+    await ddb.send(new PutCommand({
+      TableName: PRICING_TABLE,
+      Item: item,
       ConditionExpression: 'attribute_not_exists(#source) OR #source <> :override',
       ExpressionAttributeNames: { '#source': 'source' },
       ExpressionAttributeValues: { ':override': 'override' },
-    }),
-    );
+    }));
   } catch (err) {
     if ((err as Error).name !== 'ConditionalCheckFailedException') throw err;
     logger.info('Preserved operator pricing override', { modelId });
-    await reverifyOverride(modelId, regional);
+    await reverifyOverride(modelId, regional, item);
   }
 };
 
@@ -1180,6 +1481,9 @@ export const handler = async (
   // filtering. This is what replaces the throttled per-model GetProducts
   // fan-out that was blowing the time budget.
   await prewarmBulkOffers();
+  // Read every reviewed price of a listed model back from its AWS page first,
+  // so this run bills, and writes, what the page says now.
+  await recheckReviewedPrices(byId.keys(), new Date(startedAt).toISOString());
 
   const gaps: string[] = [];
   let refreshed = 0;

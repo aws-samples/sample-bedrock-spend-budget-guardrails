@@ -43,12 +43,17 @@ Verified public sources include:
 
 `fetchedAt` records a refresh; `verifiedAt` records an actual source review.
 `PricingFallbackAge` also includes catalog rows that retain reviewed context
-boundaries or service-tier metadata. Never advance `verifiedAt` merely because
-the scheduled Lambda ran. Operator `source=override` rows remain protected;
-review or retire stale overrides explicitly rather than overwriting them. The
-one automatic review is a comparison with the live Price List: when it prices
-the model at exactly the override's rates, the refresher sets `verifiedAt`
-(with `verifiedAgainst: aws-price-list`) and nothing else.
+boundaries or service-tier metadata. `verifiedAt` advances only when a read of
+the source confirms the numbers or takes new ones: each refresh reads every
+reviewed entry back from its model card or pricing page, and compares each
+operator `source=override` row with the live Price List. A price that changed
+bills from that run; a fall below 60% of the last good price waits for a second
+scheduled read; an unreadable source keeps the last good price and its review
+date. An override the Price List prices differently takes the Price List's
+rates and stays an override; an override the Price List cannot check is
+compared with its model's reviewed AWS page instead. A multiplier the code sets
+by date (GPT-6.2 Astra Ultrafast) always comes from the code. See the
+[PricingFallbackAge runbook](runbooks/alarms/pricing-fallback-age.md).
 
 Nova 2.5 Sonic demonstrates a different failure: its catalog SKUs spell the unit
 `1k tokens`. Matching is case-insensitive and stored token units remain canonical

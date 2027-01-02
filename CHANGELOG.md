@@ -8,6 +8,18 @@ A sample's public surface is broader than its code: it includes the CDK context 
 
 ## [Unreleased]
 
+## [2.7.0] - 2027-01-02
+
+A minor release, by the definitions at the top of this file: prices that do not come from the AWS Price List now re-check and heal themselves on every daily pricing refresh, with three new metrics (`PricingRecheckChanged`, `PricingRecheckHeld`, `PricingRecheckUnreadable`) and new `reviewedFacts`, `reviewedBaseline`, `pendingFacts` and `lastPriceChange` fields on pricing rows. No operator action is needed.
+
+### Added
+
+- Pricing: prices that do not come from the AWS Price List now keep themselves current. Each daily refresh reads every reviewed website price (model-card and Bedrock pricing-page rates, long-context boundaries and service-tier multipliers) back from its AWS page. When the page shows the same numbers, the review date advances, so `PricingFallbackAge` no longer alarms just because 30 days passed. When it shows a different price, the refresh bills the new price from that run and logs the old price, new price, source and time. A price that falls to below 60% of the last good price keeps billing at the higher price until a second scheduled read, at least 12 hours later, shows the same new price, so one misread page cannot hide spend; every other fall in that read waits with it, its rises bill at once, and a $0 on a page counts as a misread. When a page cannot be read, the last good price keeps billing and its review date does not move; `PricingFallbackAge` alarms only after 30 days of that. A multiplier the code sets by date (GPT-6.2 Astra Ultrafast: 3x through February 28, 2027, 6x from March 1) always comes from the code, since a page can lag the date it announces. When a code review changes a reviewed price, the code's new price replaces the row's last read. New metrics: `PricingRecheckChanged`, `PricingRecheckHeld`, `PricingRecheckUnreadable`. Pricing rows gain `reviewedFacts` (the numbers they bill), `reviewedBaseline` (the code's numbers they were read against) and, while a fall is held, `pendingFacts`. The refresher Lambda now makes HTTPS requests to `docs.aws.amazon.com` and `aws.amazon.com`.
+
+### Changed
+
+- Pricing: an operator override whose rates differ from the live AWS Price List now takes the Price List's rates, with the same 60% guard, instead of aging until someone re-saves it. The row stays `source: override` and keeps its name, provider and `notes`; `lastPriceChange` records the old and new rates. An override the Price List cannot check (a model or region it does not price, service-tier multipliers) is checked the same way against its model's reviewed AWS page, when it has one and every rate it bills is one the page prints. Only an override with no official page, or with rates no page prints (a regional rate that differs from its base rate, a routing mode other than Global, more than one context tier, video variants), still ages. So an override can no longer hold a rate that its official source prices differently; use a pricing discount for negotiated rates.
+
 ## [2.6.1] - 2027-01-01
 
 A patch release, by the definitions at the top of this file: pricing fixes. Kimi K3.2 Flash is priced, GPT-5.4 and GPT-5.5 are priced from the AWS Price List, and the daily pricing refresh now re-checks operator overrides against the Price List. Override rows the Price List confirms gain a `verifiedAgainst` field. No `bbg:*` key, key schema, route, metric or alarm is added, renamed or removed, and no install needs operator action to upgrade.
@@ -480,7 +492,8 @@ Bedrock Budget Guard meters Amazon Bedrock spend per IAM principal per model in 
 - **CUR reconciliation is opt-in** and requires you to activate the `iamPrincipal` cost-allocation tag. It is not needed for metering or enforcement.
 - **Principals BBG cannot attribute to an identity are alert-only.** `GetFederationToken` users and `principal#unknown` callers are surfaced through the `EnforcementUnattachable` alarm rather than denied.
 
-[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.6.1...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/compare/v2.7.0...HEAD
+[2.7.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.7.0
 [2.6.1]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.6.1
 [2.6.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.6.0
 [2.5.0]: https://github.com/aws-samples/sample-bedrock-spend-budget-guardrails/releases/tag/v2.5.0
